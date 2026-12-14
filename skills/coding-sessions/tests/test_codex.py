@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import unittest
@@ -8,7 +9,7 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 import sources.codex as codex_module
-from session_fixtures import TempDirTestCase, write_jsonl
+from session_fixtures import TempDirTestCase, write_jsonl, zstd_available
 from sources.base import EventKind
 from sources.codex import CodexSource
 
@@ -16,6 +17,14 @@ UUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 ARCHIVED_UUID = "99999999-8888-7777-6666-555555555555"
 DUP_UUID = "12345678-abcd-ef01-2345-6789abcdef01"
 SUBAGENT_UUID = "22222222-3333-4444-5555-666666666666"
+PROV_UUID = "aaaa1111-bbbb-cccc-dddd-eeee11112222"
+HEARTBEAT_UUID = "aaaa2222-bbbb-cccc-dddd-eeee22223333"
+AGENT_MSG_UUID = "aaaa3333-bbbb-cccc-dddd-eeee33334444"
+IMAGEGEN_UUID = "aaaa4444-bbbb-cccc-dddd-eeee44445555"
+ROLLBACK_UUID = "aaaa5555-bbbb-cccc-dddd-eeee55556666"
+THREAD_SOURCE_UUID = "aaaa6666-bbbb-cccc-dddd-eeee66667777"
+ZST_UUID = "aaaa7777-bbbb-cccc-dddd-eeee77778888"
+ZST_GARBAGE_UUID = "aaaa8888-bbbb-cccc-dddd-eeee88889999"
 
 
 def main_lines():
@@ -373,6 +382,206 @@ class CodexSourceTestCase(TempDirTestCase):
         rows = self.source.list_sessions(None, True)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].title, "subagent reviewer")
+
+    def _write_rollout(self, uuid, name_ts, lines):
+        return self.add_rollout(
+            self.sessions_dir / "2026" / "11" / "12" /
+            f"rollout-{name_ts}-{uuid}.jsonl", lines)
+
+    @staticmethod
+    def _meta_line(session_id, cwd="/work"):
+        return {"type": "session_meta", "timestamp": "2026-11-12T15:00:00.000Z",
+                "payload": {"id": session_id, "cwd": cwd}}
+
+    @staticmethod
+    def _user_response_item(text, kinds=None, provenance=None, ts="2026-11-12T15:00:01.000Z"):
+        passthrough = {}
+        if kinds is not None:
+            passthrough["content_item_kinds"] = kinds
+        if provenance is not None:
+            passthrough["content_item_metadata"] = [
+                {"provenance": provenance} if isinstance(provenance, dict)
+                else {"provenance": {"type": provenance}}
+            ]
+        payload = {"type": "message", "role": "user",
+                   "content": [{"type": "input_text", "text": text}]}
+        if passthrough:
+            payload["internal_chat_message_metadata_passthrough"] = passthrough
+        return {"type": "response_item", "timestamp": ts, "payload": payload}
+
+    def test_provenance_metadata_filters_injected_messages(self):
+        self._write_rollout(PROV_UUID, "2026-11-12T15-00-00", [
+            self._meta_line("s-prov-meta"),
+            self._user_response_item(
+                "Keep me", kinds=["user.text"], provenance={"type": "user"}),
+            self._user_response_item(
+                "harness echo", kinds=["user.text"],
+                provenance={"type": "harness", "hook": False}),
+            self._user_response_item(
+                "agents md", kinds=["agents_md.instructions"],
+                provenance={"type": "agents_md"}),
+            self._user_response_item(
+                "skill prompt", kinds=["user.text"],
+                provenance={"type": "skills"}),
+            self._user_response_item(
+                "Legacy kinds only", kinds=["user.text"]),
+        ])
+        handle = self.source.find(PROV_UUID, None)
+        prompts = self.source.user_prompts(handle)
+        self.assertEqual([p.text for p in prompts], ["Keep me", "Legacy kinds only"])
+
+    def test_heartbeat_kind_excluded_in_provenance_path(self):
+        self._write_rollout(HEARTBEAT_UUID, "2026-11-12T15-10-00", [
+            self._meta_line("s-heartbeat"),
+            self._user_response_item(
+                "beat", kinds=["user.heartbeat"], provenance={"type": "user"}),
+            self._user_response_item(
+                "real prompt", kinds=["user.text"], provenance={"type": "user"}),
+        ])
+        handle = self.source.find(HEARTBEAT_UUID, None)
+        prompts = self.source.user_prompts(handle)
+        self.assertEqual([p.text for p in prompts], ["real prompt"])
+
+    def test_heartbeat_marker_excluded_in_item_completed_path(self):
+        self._write_rollout(HEARTBEAT_UUID, "2026-11-12T15-20-00", [
+            self._meta_line("s-heartbeat-item"),
+            {"type": "event_msg", "timestamp": "2026-11-12T15:20:01.000Z",
+             "payload": {"type": "item_completed",
+                         "item": {"type": "UserMessage",
+                                  "content": [{"type": "input_text",
+                                               "text": "<heartbeat>\n"
+                                                       "  <automation_id>x"
+                                                       "</automation_id>"
+                                                       "</heartbeat>"}]}}},
+            {"type": "event_msg", "timestamp": "2026-11-12T15:20:02.000Z",
+             "payload": {"type": "item_completed",
+                         "item": {"type": "UserMessage",
+                                  "content": [{"type": "input_text",
+                                               "text": "normal prompt"}]}}},
+        ])
+        handle = self.source.find(HEARTBEAT_UUID, None)
+        prompts = self.source.user_prompts(handle)
+        self.assertEqual([p.text for p in prompts], ["normal prompt"])
+
+    def test_agent_message_timeline_event(self):
+        self._write_rollout(AGENT_MSG_UUID, "2026-11-12T15-30-00", [
+            self._meta_line("s-agent-msg"),
+            {"type": "response_item", "timestamp": "2026-11-12T15:30:01.000Z",
+             "payload": {"type": "agent_message", "author": "/root",
+                         "recipient": "/root/reviews",
+                         "content": [{"type": "input_text",
+                                      "text": "NEW_TASK for reviews"},
+                                     {"type": "encrypted_content",
+                                      "encrypted_content": "opaque"}]}},
+            {"type": "response_item", "timestamp": "2026-11-12T15:30:02.000Z",
+             "payload": {"type": "agent_message", "author": "/root",
+                         "recipient": "/root/other",
+                         "content": [{"type": "encrypted_content",
+                                      "encrypted_content": "opaque"}]}},
+        ])
+        handle = self.source.find(AGENT_MSG_UUID, None)
+        events = self.source.timeline_events(handle)
+        agent_msgs = [e for e in events
+                      if e.kind == EventKind.INTER_AGENT_MESSAGE]
+        self.assertEqual(len(agent_msgs), 1)
+        self.assertEqual(agent_msgs[0].text, "NEW_TASK for reviews")
+        self.assertEqual(agent_msgs[0].metadata["author"], "/root")
+        self.assertEqual(agent_msgs[0].metadata["recipient"], "/root/reviews")
+        self.assertEqual(self.source.assistant_texts(handle), [])
+        self.assertEqual(self.source.user_prompts(handle), [])
+
+    def test_image_generation_call_tool_call(self):
+        self._write_rollout(IMAGEGEN_UUID, "2026-11-12T15-40-00", [
+            self._meta_line("s-imagegen"),
+            {"type": "response_item", "timestamp": "2026-11-12T15:40:01.000Z",
+             "payload": {"type": "image_generation_call", "id": "igc_1",
+                         "status": "completed",
+                         "revised_prompt": "a diagram of the rollout format",
+                         "result": "file://rendered.png"}},
+        ])
+        handle = self.source.find(IMAGEGEN_UUID, None)
+        calls = self.source.tool_calls(handle)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "image_generation")
+        self.assertEqual(calls[0].input, "a diagram of the rollout format")
+        self.assertEqual(calls[0].tool_id, "igc_1")
+        self.assertEqual(calls[0].status, "completed")
+
+    def test_thread_rolled_back_event_keeps_prompts(self):
+        self._write_rollout(ROLLBACK_UUID, "2026-11-12T15-50-00", [
+            self._meta_line("s-rollback"),
+            {"type": "event_msg", "timestamp": "2026-11-12T15:50:01.000Z",
+             "payload": {"type": "item_completed",
+                         "item": {"type": "UserMessage",
+                                  "content": [{"type": "input_text",
+                                               "text": "before rollback"}]}}},
+            {"type": "event_msg", "timestamp": "2026-11-12T15:50:02.000Z",
+             "payload": {"type": "thread_rolled_back", "num_turns": 1}},
+            {"type": "event_msg", "timestamp": "2026-11-12T15:50:03.000Z",
+             "payload": {"type": "item_completed",
+                         "item": {"type": "UserMessage",
+                                  "content": [{"type": "input_text",
+                                               "text": "after rollback"}]}}},
+            {"type": "ghost_snapshot", "timestamp": "2026-11-12T15:50:04.000Z",
+             "payload": {"type": "ghost_snapshot", "data": "legacy"}},
+        ])
+        handle = self.source.find(ROLLBACK_UUID, None)
+        prompts = self.source.user_prompts(handle)
+        self.assertEqual([p.text for p in prompts],
+                         ["before rollback", "after rollback"])
+        events = self.source.timeline_events(handle)
+        rollbacks = [e for e in events
+                     if e.kind == EventKind.THREAD_ROLLED_BACK]
+        self.assertEqual(len(rollbacks), 1)
+        self.assertEqual(rollbacks[0].metadata["num_turns"], 1)
+        self.assertFalse(any(
+            "ghost" in str(e.metadata).lower() for e in events))
+
+    def test_subagent_detection_via_thread_source(self):
+        self._write_rollout(THREAD_SOURCE_UUID, "2026-11-12T16-00-00", [
+            {"type": "session_meta", "timestamp": "2026-11-12T16:00:00.000Z",
+             "payload": {"id": "s-thread-source", "cwd": "/work",
+                         "source": "subagent_thread_spawn",
+                         "thread_source": "subagent",
+                         "agent_nickname": "scout"}},
+        ])
+        handle = self.source.find(THREAD_SOURCE_UUID, None)
+        meta = self.source.metadata(handle, THREAD_SOURCE_UUID)
+        self.assertTrue(meta.is_subagent)
+        self.assertEqual(meta.nickname, "scout")
+        self.assertEqual(meta.title, "subagent scout")
+        self.assertEqual(meta.source_label, "subagent_thread_spawn")
+
+    def test_zst_rollout_discovered_and_read(self):
+        if not zstd_available():
+            self.skipTest("no zstd backend available")
+        from session_fixtures import compress_zstd
+        lines = [
+            self._meta_line("s-zst", cwd="/work/zst"),
+            {"type": "event_msg", "timestamp": "2026-11-12T16:10:01.000Z",
+             "payload": {"type": "item_completed",
+                         "item": {"type": "UserMessage",
+                                  "content": [{"type": "input_text",
+                                               "text": "compressed prompt"}]}}},
+        ]
+        data = "\n".join(json.dumps(line) for line in lines).encode("utf-8")
+        compressed = compress_zstd(data)
+        self.assertIsNotNone(compressed)
+        rollout = (self.sessions_dir / "2026" / "11" / "12" /
+                   f"rollout-2026-11-12T16-10-00-{ZST_UUID}.jsonl.zst")
+        rollout.parent.mkdir(parents=True)
+        rollout.write_bytes(compressed)
+        garbage = (self.sessions_dir / "2026" / "11" / "12" /
+                   f"rollout-2026-11-12T16-11-00-{ZST_GARBAGE_UUID}.jsonl.zst")
+        garbage.write_bytes(b"not-a-zstd-frame")
+
+        rows = self.source.list_sessions(None, True)
+        self.assertEqual([r.session_id for r in rows], [ZST_UUID])
+        self.assertEqual(rows[0].user_prompts, 1)
+        handle = self.source.find(ZST_UUID, None)
+        self.assertIsNotNone(handle)
+        prompts = self.source.user_prompts(handle)
+        self.assertEqual([p.text for p in prompts], ["compressed prompt"])
 
 
 class CodexUsageTests(unittest.TestCase):

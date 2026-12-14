@@ -36,6 +36,8 @@ class EventKind(str, Enum):
     TASK_STARTED = "task_started"
     FILE_EDIT = "file_edit"
     COMPACTION = "compaction"
+    INTER_AGENT_MESSAGE = "inter_agent_message"
+    THREAD_ROLLED_BACK = "thread_rolled_back"
 
 
 # ---------------------------------------------------------------------------

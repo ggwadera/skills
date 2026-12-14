@@ -2,7 +2,7 @@
 name: coding-sessions
 description: Inspect and continue from past Claude Code, Codex, opencode, and DeepSeek harness (dsh) session transcripts stored in ~/.claude/, ~/.codex/, ~/.local/share/opencode/opencode.db, and ~/.dsh/. Use when the user asks to read, list, inspect, summarize, extract context from, or continue past sessions. Also use when the user mentions "claude code history", "codex history", "opencode history", "deepseek history", "dsh history", "past sessions", "session transcript", or references a session ID.
 license: MIT
-compatibility: Requires Python 3.9 or newer and local session data from Claude Code, Codex, opencode, or the DeepSeek harness. Decoding zstd-compressed harness sessions requires Python 3.14+ (compression.zstd), the zstandard package, or the zstd CLI.
+compatibility: Requires Python 3.9 or newer and local session data from Claude Code, Codex, opencode, or the DeepSeek harness. Decoding zstd-compressed sessions (DeepSeek harness transcripts, Codex .jsonl.zst rollouts) requires Python 3.14+ (compression.zstd), the zstandard package, or the zstd CLI.
 metadata:
   author: ggwadera
   version: "1.2.0"

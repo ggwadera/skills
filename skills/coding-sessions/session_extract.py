@@ -413,6 +413,13 @@ def format_timeline(args) -> int:
             print(f"  [{ts}] TASK_STARTED: turn={m.get('turn_id','')[:20]} model_ctx={m.get('model_ctx',0)}")
         elif kind == EventKind.FILE_EDIT:
             print(f"  [{ts}] FILE_EDIT: {ev.text}")
+        elif kind == EventKind.INTER_AGENT_MESSAGE:
+            text = _truncate(ev.text, 300).replace("\n", " ")
+            m = ev.metadata
+            print(f"  [{ts}] INTER_AGENT({m.get('author','')} -> {m.get('recipient','')}): {text}")
+        elif kind == EventKind.THREAD_ROLLED_BACK:
+            m = ev.metadata
+            print(f"  [{ts}] THREAD_ROLLED_BACK: num_turns={m.get('num_turns',0)}")
     return 0
 
 

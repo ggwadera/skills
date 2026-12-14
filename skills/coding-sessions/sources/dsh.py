@@ -30,12 +30,9 @@ in that order.
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import re
-import shutil
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -55,6 +52,7 @@ from .base import (
     TodoEntry,
     ToolCall,
 )
+from .zstd_util import ZstdDecodeError, decompress_zstd
 
 #: Matches generation filenames: session.jsonl, session.v3.jsonl,
 #: session.v4.jsonl.zstd (.lock and *.tmp files never match).
@@ -64,9 +62,8 @@ _SESSION_FILE_RE = re.compile(r"^session(?:\.v(\d+))?\.jsonl(\.zstd)?$")
 _PARSE_CACHE: dict[str, tuple[int, int, tuple[dict, list[dict]]]] = {}
 _CACHE_LIMIT = 8
 
-
-class DshDecodeError(OSError):
-    """Raised when a zstd session file cannot be decoded by any backend."""
+#: Kept as the adapter's historical decode-error name.
+DshDecodeError = ZstdDecodeError
 
 
 # ---------------------------------------------------------------------------
@@ -149,58 +146,9 @@ def _session_size(session_dir: Path) -> int:
 # Decoding and parsing
 # ---------------------------------------------------------------------------
 
-def _decompress(data: bytes) -> bytes:
-    errors: list[str] = []
-
-    try:
-        from compression import zstd as _stdlib_zstd
-    except ImportError:
-        _stdlib_zstd = None
-    if _stdlib_zstd is not None:
-        try:
-            return _stdlib_zstd.decompress(data)
-        except Exception as exc:  # ZstdError and input-shape errors
-            errors.append(f"compression.zstd: {exc}")
-
-    try:
-        import zstandard as _zstandard
-    except ImportError:
-        _zstandard = None
-    if _zstandard is not None:
-        try:
-            src = io.BytesIO(data)
-            with _zstandard.ZstdDecompressor().stream_reader(
-                src, read_across_frames=True,
-            ) as reader:
-                return reader.read()
-        except Exception as exc:
-            errors.append(f"zstandard: {exc}")
-
-    if shutil.which("zstd"):
-        try:
-            proc = subprocess.run(
-                ["zstd", "-dc"], input=data, capture_output=True, timeout=120,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            errors.append(f"zstd CLI: {exc}")
-        else:
-            if proc.returncode == 0:
-                return proc.stdout
-            detail = proc.stderr.decode("utf-8", "replace").strip()
-            errors.append(f"zstd CLI: {detail or 'exit ' + str(proc.returncode)}")
-
-    detail = "; ".join(errors) if errors else "no zstd backend found"
-    raise DshDecodeError(
-        "cannot decode zstd session file — install Python 3.14+ "
-        "(compression.zstd), the 'zstandard' package, or the zstd CLI "
-        f"({detail})"
-    )
-
-
 def _read_session_file(path: Path) -> str:
     if path.name.endswith(".zstd"):
-        return _decompress(path.read_bytes()).decode("utf-8", "replace")
+        return decompress_zstd(path.read_bytes()).decode("utf-8", "replace")
     return path.read_text(encoding="utf-8", errors="replace")
 
 

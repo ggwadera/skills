@@ -2,14 +2,22 @@
 
 Codex stores one JSONL file per session under
 ~/.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<session-id>.jsonl (active)
-and ~/.codex/archived_sessions/rollout-<timestamp>-<session-id>.jsonl (archived).
+and ~/.codex/archived_sessions/rollout-<timestamp>-<session-id>.jsonl
+(archived). Either location may hold a zstd-compressed
+rollout-...-<session-id>.jsonl.zst instead; compressed files decode through
+sources/zstd_util.py and are skipped when no backend can decode them.
 
 Real user prompts are recovered from event_msg/item_completed UserMessage
 items, which both legacy and paginated rollouts persist. A response_item
 message with user provenance metadata is the next fallback; event_msg
 user_message is the legacy-only last resort. Injected context fragments
-(environment, AGENTS.md instructions, skill prompts, notifications) are
-excluded by marker.
+(environment, AGENTS.md instructions, skill prompts, notifications,
+heartbeats) are classified primarily by the authoritative provenance
+field Codex writes on every user-role response item
+(internal_chat_message_metadata_passthrough.content_item_metadata with
+provenance type "user"), with content_item_kinds as a secondary gate
+(any "user.*" kind except "user.heartbeat") and marker prefixes as a
+final fallback.
 """
 
 from __future__ import annotations
@@ -34,16 +42,22 @@ from .base import (
     TimelineEvent,
     ToolCall,
 )
+from .zstd_util import ZstdDecodeError, decompress_zstd
 
 CODEX_DIR = Path(os.environ.get("CODEX_DIR", Path.home() / ".codex"))
 CODEX_SESSIONS_DIR = CODEX_DIR / "sessions"
 CODEX_ARCHIVED_DIR = CODEX_DIR / "archived_sessions"
 CODEX_INDEX_FILE = CODEX_DIR / "session_index.jsonl"
 
+# Rollout filename suffixes; .jsonl.zst is the zstd-compressed variant
+# (codex-rs/rollout/src/compression.rs) and *.tmp partials are ignored.
+_ROLLOUT_GLOBS = ("*.jsonl", "*.jsonl.zst")
+
 _INJECTED_MARKERS = (
     "# AGENTS.md instructions",
     "## Referenced chats with Codex",
     "<environment_context>",
+    "<heartbeat>",
     "<recommended_plugins>",
     "<subagent_notification>",
     "<skill>",
@@ -58,11 +72,14 @@ _INJECTED_MARKERS = (
     "The following is the Codex agent history",
 )
 
-_USER_KINDS = ("user.text", "user.image", "user.audio")
+# Scheduled heartbeat inputs carry the "user.heartbeat" content-item kind
+# (codex-rs/history/src/heartbeat.rs) and must not count as user prompts.
+_USER_KIND_EXCLUDED = ("user.heartbeat",)
 
 _TOOL_CALL_TYPES = (
     "custom_tool_call",
     "function_call",
+    "image_generation_call",
     "local_shell_call",
     "web_search_call",
     "tool_search_call",
@@ -91,18 +108,28 @@ def _session_cwd(path: Path) -> str:
 
 
 def _read_jsonl(path: Path) -> list[dict]:
+    try:
+        if path.name.endswith(".zst"):
+            text = decompress_zstd(path.read_bytes()).decode(
+                "utf-8", errors="replace")
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ZstdDecodeError):
+        # Unreadable or undecodable files (including .jsonl.zst with no
+        # available zstd backend) are skipped, mirroring Codex's tolerant
+        # rollout reader.
+        return []
     lines: list[dict] = []
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict):
-                lines.append(obj)
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            lines.append(obj)
     return lines
 
 
@@ -148,9 +175,13 @@ def _read_session_index() -> dict[str, dict]:
 def _all_session_files() -> list[Path]:
     files: list[Path] = []
     if CODEX_SESSIONS_DIR.is_dir():
-        files.extend(f for f in CODEX_SESSIONS_DIR.rglob("*.jsonl") if f.is_file())
+        for pattern in _ROLLOUT_GLOBS:
+            files.extend(
+                f for f in CODEX_SESSIONS_DIR.rglob(pattern) if f.is_file())
     if CODEX_ARCHIVED_DIR.is_dir():
-        files.extend(f for f in CODEX_ARCHIVED_DIR.glob("*.jsonl") if f.is_file())
+        for pattern in _ROLLOUT_GLOBS:
+            files.extend(
+                f for f in CODEX_ARCHIVED_DIR.glob(pattern) if f.is_file())
     return files
 
 
@@ -163,7 +194,10 @@ def _find_session_file(session_id: str) -> Path | None:
     for directory, recursive in targets:
         if not directory.is_dir():
             continue
-        for pattern in (f"rollout-*-{session_id}.jsonl", f"*{session_id}*.jsonl"):
+        for pattern in (f"rollout-*-{session_id}.jsonl",
+                        f"rollout-*-{session_id}.jsonl.zst",
+                        f"*{session_id}*.jsonl",
+                        f"*{session_id}*.jsonl.zst"):
             matches = directory.rglob(pattern) if recursive else directory.glob(pattern)
             for candidate in matches:
                 if candidate.is_file() and candidate not in candidates:
@@ -198,6 +232,37 @@ def _is_injected(text: str) -> bool:
     return any(stripped.startswith(marker) for marker in _INJECTED_MARKERS)
 
 
+def _passthrough_is_user(passthrough: dict) -> bool:
+    """Classify a user-role response item via Codex's own provenance data.
+
+    ``content_item_metadata`` provenance (codex-rs/protocol/src/models/
+    item_metadata.rs: user | harness | agents_md | skills | tool |
+    developer_instructions | model | custom) is authoritative when present;
+    ``content_item_kinds`` gates rollouts written before that field existed.
+    """
+    kinds = passthrough.get("content_item_kinds") or []
+    if not any(
+        isinstance(kind, str)
+        and kind.startswith("user.")
+        and kind not in _USER_KIND_EXCLUDED
+        for kind in kinds
+    ):
+        return False
+    metadata = passthrough.get("content_item_metadata")
+    if not isinstance(metadata, list) or not metadata:
+        return True
+    for entry in metadata:
+        if not isinstance(entry, dict):
+            continue
+        provenance = entry.get("provenance")
+        if isinstance(provenance, dict):
+            if provenance.get("type") == "user":
+                return True
+        elif provenance == "user":
+            return True
+    return False
+
+
 def _raw_prompt_text(source: str, obj_type: str, payload: dict) -> str | None:
     if source == "item_completed":
         if obj_type != "event_msg" or payload.get("type") != "item_completed":
@@ -212,8 +277,7 @@ def _raw_prompt_text(source: str, obj_type: str, payload: dict) -> str | None:
         if payload.get("type") != "message" or payload.get("role") != "user":
             return None
         passthrough = payload.get("internal_chat_message_metadata_passthrough") or {}
-        kinds = passthrough.get("content_item_kinds") or []
-        if not any(kind in _USER_KINDS for kind in kinds):
+        if not _passthrough_is_user(passthrough):
             return None
         return _content_text(payload.get("content"))
     if source == "user_message":
@@ -259,8 +323,7 @@ def _prompt_source(lines: list[dict]) -> str:
         if payload.get("type") != "message" or payload.get("role") != "user":
             continue
         passthrough = payload.get("internal_chat_message_metadata_passthrough") or {}
-        kinds = passthrough.get("content_item_kinds") or []
-        if any(kind in _USER_KINDS for kind in kinds):
+        if _passthrough_is_user(passthrough):
             return "provenance"
     for obj in lines:
         if obj.get("type") != "event_msg":
@@ -284,8 +347,7 @@ def _user_prompt_text(source: str, obj_type: str, payload: dict) -> str | None:
         if payload.get("type") != "message" or payload.get("role") != "user":
             return None
         passthrough = payload.get("internal_chat_message_metadata_passthrough") or {}
-        kinds = passthrough.get("content_item_kinds") or []
-        if not any(kind in _USER_KINDS for kind in kinds):
+        if not _passthrough_is_user(passthrough):
             return None
         return _clean_prompt(_content_text(payload.get("content")))
     if source == "user_message":
@@ -338,6 +400,15 @@ def _tool_call_payload(payload: dict) -> dict | None:
         return {
             "name": "web_search",
             "input": json.dumps(action) if isinstance(action, (dict, list)) else str(action),
+            "status": payload.get("status", ""),
+            "call_id": payload.get("call_id", "") or payload.get("id", ""),
+        }
+    if ptype == "image_generation_call":
+        # codex-rs/protocol/src/models.rs:1386-1398 — the persisted item is the
+        # completed call: status, revised_prompt, and the inline result.
+        return {
+            "name": "image_generation",
+            "input": payload.get("revised_prompt", ""),
             "status": payload.get("status", ""),
             "call_id": payload.get("call_id", "") or payload.get("id", ""),
         }
@@ -475,7 +546,14 @@ class CodexSource(SessionSource):
                 if not version:
                     version = payload.get("cli_version", "")
                 raw_source = payload.get("source", "")
-                if isinstance(raw_source, dict) and "subagent" in raw_source:
+                # Subagent threads: source carries a "subagent" dict (older
+                # builds) or a "subagent_thread_spawn" string, and newer
+                # builds also stamp thread_source: "subagent".
+                if not is_subagent and (
+                    (isinstance(raw_source, dict) and "subagent" in raw_source)
+                    or (isinstance(raw_source, str) and raw_source.startswith("subagent"))
+                    or payload.get("thread_source") == "subagent"
+                ):
                     is_subagent = True
                 if not source:
                     source = raw_source if isinstance(raw_source, str) else json.dumps(raw_source)
@@ -703,6 +781,11 @@ class CodexSource(SessionSource):
             ts = obj.get("timestamp", "")
             payload = obj.get("payload", {})
 
+            # Legacy ghost_snapshot response items are skipped on read by
+            # Codex itself (codex-rs/rollout/src/recorder.rs:1292-1353).
+            if obj_type == "ghost_snapshot":
+                continue
+
             text = _user_prompt_text(prompt_source, obj_type, payload)
             if text:
                 events.append(TimelineEvent(
@@ -770,6 +853,13 @@ class CodexSource(SessionSource):
                             "output_tokens": total.get("output_tokens", 0),
                         },
                     ))
+                elif ev_type == "thread_rolled_back":
+                    # Codex replay drops the newest N user turns after this
+                    # marker; the extractor surfaces the marker only.
+                    events.append(TimelineEvent(
+                        timestamp=ts, kind=EventKind.THREAD_ROLLED_BACK,
+                        metadata={"num_turns": payload.get("num_turns", 0)},
+                    ))
             elif obj_type == "response_item":
                 ri_type = payload.get("type", "")
                 if ri_type == "message":
@@ -786,6 +876,28 @@ class CodexSource(SessionSource):
                                     text=block.get("text", ""),
                                     metadata={"role": role},
                                 ))
+                elif ri_type == "agent_message":
+                    # Inter-agent communication in multi-agent threads
+                    # (codex-rs/protocol/src/models.rs:1181-1192); carries
+                    # author/recipient routing, never assistant output.
+                    content = payload.get("content", [])
+                    if isinstance(content, list):
+                        parts = [
+                            block.get("text", "")
+                            for block in content
+                            if isinstance(block, dict)
+                            and block.get("type") == "input_text"
+                        ]
+                        if parts:
+                            events.append(TimelineEvent(
+                                timestamp=ts,
+                                kind=EventKind.INTER_AGENT_MESSAGE,
+                                text="\n".join(parts),
+                                metadata={
+                                    "author": payload.get("author", ""),
+                                    "recipient": payload.get("recipient", ""),
+                                },
+                            ))
                 elif ri_type == "reasoning":
                     summaries = payload.get("summary", [])
                     parts: list[str] = []
