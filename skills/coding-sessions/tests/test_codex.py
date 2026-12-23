@@ -26,6 +26,12 @@ THREAD_SOURCE_UUID = "aaaa6666-bbbb-cccc-dddd-eeee66667777"
 ZST_UUID = "aaaa7777-bbbb-cccc-dddd-eeee77778888"
 ZST_GARBAGE_UUID = "aaaa8888-bbbb-cccc-dddd-eeee88889999"
 COST_UUID = "aaaa9999-bbbb-cccc-dddd-eeee99990000"
+TREE_PARENT_UUID = "aaaaaaa1-bbbb-cccc-dddd-eeeeeee10001"
+TREE_CHILD_A_UUID = "aaaaaaa1-bbbb-cccc-dddd-eeeeeee10002"
+TREE_CHILD_B_UUID = "aaaaaaa1-bbbb-cccc-dddd-eeeeeee10003"
+TREE_GUARDIAN_UUID = "aaaaaaa1-bbbb-cccc-dddd-eeeeeee10004"
+TREE_ORPHAN_UUID = "aaaaaaa1-bbbb-cccc-dddd-eeeeeee10005"
+TREE_PARTIAL_CHILD_UUID = "aaaaaaa1-bbbb-cccc-dddd-eeeeeee10006"
 
 
 def main_lines():
@@ -876,6 +882,170 @@ class CodexEstimateCostTests(TempPriceTableTestCase):
         self.assertEqual(_estimate_cost_from_lines([]), (0.0, False, ""))
         lines = [{"type": "session_meta", "payload": {"id": "s"}}]
         self.assertEqual(_estimate_cost_from_lines(lines), (0.0, False, ""))
+
+
+class CodexTreeRollupTests(CodexSourceTestCase, TempPriceTableTestCase):
+    PRICES = {
+        "version": 1,
+        "usd_per_mtok": {
+            "gpt-a": {"input": 1.0, "output": 10.0},
+            "gpt-b": {"input": 2.0, "output": 20.0},
+        },
+    }
+
+    @staticmethod
+    def _tree_meta(session_id, source="vscode", **extra):
+        payload = {"id": session_id, "cwd": "/work", "cli_version": "0.50.0",
+                   "source": source}
+        payload.update(extra)
+        return {"type": "session_meta", "timestamp": "2026-11-12T16:00:00.000Z",
+                "payload": payload}
+
+    @staticmethod
+    def _usage_lines(model, input_tokens, output_tokens):
+        usage = {"input_tokens": input_tokens, "cached_input_tokens": 0,
+                 "cache_write_input_tokens": 0, "output_tokens": output_tokens}
+        return [
+            {"type": "turn_context", "timestamp": "2026-11-12T16:00:05.000Z",
+             "payload": {"model": model}},
+            {"type": "token_usage_record", "timestamp": "2026-11-12T16:00:06.000Z",
+             "payload": {"model": model, "usage": usage,
+                         "thread_token_usage": usage}},
+        ]
+
+    def _write_tree_session(self, uuid, lines):
+        return self.add_rollout(
+            self.sessions_dir / "2026" / "11" / "12" /
+            f"rollout-2026-11-12T16-00-00-{uuid}.jsonl", lines)
+
+    def _write_parent(self):
+        self._write_tree_session(TREE_PARENT_UUID, [
+            self._tree_meta("s-parent"),
+            *self._usage_lines("gpt-a", 1_000_000, 100_000),
+        ])
+
+    def _write_child_a(self):
+        self._write_tree_session(TREE_CHILD_A_UUID, [
+            self._tree_meta(
+                "s-child-a",
+                source={"subagent": {"thread_spawn": {
+                    "parent_thread_id": TREE_PARENT_UUID}}},
+                parent_thread_id=TREE_PARENT_UUID,
+                thread_source="subagent",
+                agent_nickname="alpha"),
+            *self._usage_lines("gpt-b", 500_000, 50_000),
+        ])
+
+    def _write_child_b_legacy_source(self):
+        self._write_tree_session(TREE_CHILD_B_UUID, [
+            self._tree_meta(
+                "s-child-b",
+                source={"subagent": {"thread_spawn": {
+                    "parent_thread_id": TREE_PARENT_UUID}}},
+                agent_nickname="beta"),
+            *self._usage_lines("gpt-a", 200_000, 10_000),
+        ])
+
+    def _write_guardian(self):
+        self._write_tree_session(TREE_GUARDIAN_UUID, [
+            self._tree_meta(
+                "s-guardian",
+                source={"subagent": {"other": "guardian"}},
+                parent_thread_id=TREE_PARENT_UUID,
+                thread_source="guardian_review"),
+            *self._usage_lines("codex-auto-review", 10_000, 1_000),
+        ])
+
+    def _write_orphan(self):
+        self._write_tree_session(TREE_ORPHAN_UUID, [
+            self._tree_meta(
+                "s-orphan",
+                parent_thread_id="77777777-8888-9999-0000-111111111111",
+                thread_source="subagent",
+                agent_nickname="orphan"),
+            *self._usage_lines("gpt-a", 10_000, 0),
+        ])
+
+    def _write_unpriced_child(self):
+        self._write_tree_session(TREE_PARTIAL_CHILD_UUID, [
+            self._tree_meta(
+                "s-partial",
+                parent_thread_id=TREE_PARENT_UUID,
+                thread_source="subagent",
+                agent_nickname="gamma"),
+            *self._usage_lines("mystery", 10_000, 0),
+        ])
+
+    def test_meta_extracts_parent_and_thread_source(self):
+        self._write_parent()
+        self._write_child_a()
+        self._write_child_b_legacy_source()
+        self._write_guardian()
+        parent = self.source.metadata(
+            self.source.find(TREE_PARENT_UUID, None), TREE_PARENT_UUID)
+        self.assertEqual(parent.parent_session_id, "")
+        self.assertEqual(parent.thread_source, "")
+        child_a = self.source.metadata(
+            self.source.find(TREE_CHILD_A_UUID, None), TREE_CHILD_A_UUID)
+        self.assertEqual(child_a.parent_session_id, TREE_PARENT_UUID)
+        self.assertEqual(child_a.thread_source, "subagent")
+        child_b = self.source.metadata(
+            self.source.find(TREE_CHILD_B_UUID, None), TREE_CHILD_B_UUID)
+        self.assertEqual(child_b.parent_session_id, TREE_PARENT_UUID)
+        self.assertEqual(child_b.thread_source, "subagent")
+        guardian = self.source.metadata(
+            self.source.find(TREE_GUARDIAN_UUID, None), TREE_GUARDIAN_UUID)
+        self.assertEqual(guardian.parent_session_id, TREE_PARENT_UUID)
+        self.assertEqual(guardian.thread_source, "guardian_review")
+
+    def test_tree_rolls_children_into_parent(self):
+        self._write_parent()
+        self._write_child_a()
+        self._write_child_b_legacy_source()
+        rows = self.source.list_sessions(None, True, tree=True)
+        self.assertEqual([r.session_id for r in rows], [TREE_PARENT_UUID])
+        row = rows[0]
+        self.assertAlmostEqual(row.cost, 4.3)
+        self.assertEqual(row.tokens_input, 1_700_000)
+        self.assertEqual(row.tokens_output, 160_000)
+        self.assertEqual(row.rolled_agents, 2)
+        self.assertFalse(row.cost_partial)
+
+    def test_children_stay_separate_without_tree(self):
+        self._write_parent()
+        self._write_child_a()
+        self._write_child_b_legacy_source()
+        rows = self.source.list_sessions(None, True)
+        self.assertEqual(len(rows), 3)
+        parent = [r for r in rows if r.session_id == TREE_PARENT_UUID][0]
+        self.assertAlmostEqual(parent.cost, 2.0)
+        self.assertEqual(parent.rolled_agents, 0)
+        self.assertAlmostEqual(sum(r.cost for r in rows), 4.3)
+
+    def test_tree_excludes_guardian_and_keeps_orphans(self):
+        self._write_parent()
+        self._write_child_a()
+        self._write_guardian()
+        self._write_orphan()
+        rows = self.source.list_sessions(None, True, tree=True)
+        self.assertEqual({r.session_id for r in rows},
+                         {TREE_PARENT_UUID, TREE_GUARDIAN_UUID, TREE_ORPHAN_UUID})
+        parent = [r for r in rows if r.session_id == TREE_PARENT_UUID][0]
+        self.assertAlmostEqual(parent.cost, 4.0)
+        self.assertEqual(parent.rolled_agents, 1)
+        self.assertFalse(parent.cost_partial)
+        guardian = [r for r in rows if r.session_id == TREE_GUARDIAN_UUID][0]
+        self.assertTrue(guardian.cost_partial)
+
+    def test_tree_partial_child_flags_parent(self):
+        self._write_parent()
+        self._write_unpriced_child()
+        rows = self.source.list_sessions(None, True, tree=True)
+        self.assertEqual([r.session_id for r in rows], [TREE_PARENT_UUID])
+        row = rows[0]
+        self.assertAlmostEqual(row.cost, 2.0)
+        self.assertEqual(row.rolled_agents, 1)
+        self.assertTrue(row.cost_partial)
 
 
 if __name__ == "__main__":

@@ -54,7 +54,11 @@ tolerant line-by-line reader in `codex-rs/rollout/src/recorder.rs`.
 - The model comes from the latest `turn_context`; `session_meta` contributes
   CWD, CLI version, source, and git branch. Subagent rollouts are detected
   via `source` (a `subagent` object, or the string
-  `subagent_thread_spawn`) and `thread_source: "subagent"`.
+  `subagent_thread_spawn`) and `thread_source: "subagent"`; parentage is
+  read from `parent_thread_id` (with the legacy
+  `source.subagent.thread_spawn.parent_thread_id` dict as fallback) and
+  `thread_source` distinguishes spawned children (`subagent`) from
+  guardian reviews (`guardian_review`).
 - Subagents are also read from `world_state`; both the legacy `- <id>:
   <nickname>` format and the current `<agent name="..."/>` format are
   supported.
@@ -136,3 +140,31 @@ Quality guards come from the same rollouts: `Aborts` counts
 `task_complete` items. Both show a dash for sessions whose CLI version
 did not persist these events. Rising aborts or prompts-per-task next to
 falling cost indicates a quality regression, not an economics win.
+
+## Backend thread estimates and `--tree`
+
+The dollar figure Codex shows per thread (the `/status` estimated-cost
+tooltip) comes from the backend `thread-estimates` endpoint and
+aggregates the **thread plus its direct `thread_spawn` children**.
+Reconciled against a real thread: summing the parent rollout and its
+eight spawned children gives 87,708,062 input / 84,650,496 cached /
+217,622 output tokens versus 87,795,699 / 84,736,128 / 217,822 in the
+tooltip — 99.9% coverage. The residual is usage billed on requests that
+never completed a persisted response (aborted or retried streams),
+which no rollout accounting can see.
+
+- `guardian_review` threads (`codex-auto-review`) and descendants of
+  spawned children are excluded from the parent's estimate; this is why
+  the price table keeps `codex-auto-review` null.
+- `list --tree` reproduces the backend aggregation: each parent row
+  absorbs its direct spawned children into `Tok in`, `Tok out`, and
+  `Cost` and is marked `(+N)` in the title; the child rows are hidden.
+  Prompt, tool, abort, and task counters stay the parent's own. Children
+  whose parent row is absent (filtered directory, missing rollout) or
+  whose rollout predates parentage data stay visible, so no usage is
+  lost either way.
+- The backend's USD is credits-derived, not list-price-derived: for the
+  reconciled thread, 365 credits × $0.040 = $14.61, ≈0.87× the
+  list-price total of the same tokens for that model mix. The factor is
+  per model, so USD trends across different models do not exactly track
+  credit consumption; within one model it cancels in ratios and trends.

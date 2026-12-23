@@ -559,7 +559,7 @@ class CodexSource(SessionSource):
     name = "codex"
 
     def list_sessions(self, dir_path: str | None, all_dirs: bool,
-                      limit: int = 200) -> list[SessionRow]:
+                      limit: int = 200, *, tree: bool = False) -> list[SessionRow]:
         index = _read_session_index()
         groups: dict[str, list[tuple[SessionMeta, SessionRow]]] = {}
         for f in _all_session_files():
@@ -603,16 +603,47 @@ class CodexSource(SessionSource):
             else:
                 key = meta.session_id or thread_id
             groups.setdefault(key, []).append((meta, row))
-        rows: list[SessionRow] = []
+        pairs: list[tuple[SessionMeta, SessionRow]] = []
         for group in groups.values():
             representative = max(group, key=lambda item: (item[1].lines, item[1].last_ts))
-            rows.append(representative[1])
+            pairs.append(representative)
             rep_title = representative[0].title
             for meta, row in group:
                 if row is representative[1]:
                     continue
                 if meta.title and meta.title != rep_title:
-                    rows.append(row)
+                    pairs.append((meta, row))
+        if tree:
+            return self._rollup_children(pairs)
+        return [row for _, row in pairs]
+
+    @staticmethod
+    def _rollup_children(pairs: list[tuple[SessionMeta, SessionRow]]) -> list[SessionRow]:
+        """Fold direct ``thread_spawn`` subagent rows into their parent row.
+
+        Mirrors the aggregation Codex's backend thread estimates use: a
+        thread's estimate covers the thread plus its direct spawned
+        children; guardian-review threads and deeper descendants are
+        excluded, and children whose parent row is absent stay visible.
+        Token and cost figures absorb each child while interaction
+        counters (prompts, tools, aborts, tasks) remain the parent's own.
+        """
+        parents: dict[str, SessionRow] = {}
+        for meta, row in pairs:
+            if not meta.is_subagent and row.session_id and row.session_id not in parents:
+                parents[row.session_id] = row
+        rows: list[SessionRow] = []
+        for meta, row in pairs:
+            parent = parents.get(meta.parent_session_id) if meta.parent_session_id else None
+            if (meta.thread_source == "subagent" and parent is not None
+                    and parent is not row):
+                parent.cost += row.cost
+                parent.cost_partial = parent.cost_partial or row.cost_partial
+                parent.tokens_input += row.tokens_input
+                parent.tokens_output += row.tokens_output
+                parent.rolled_agents += 1
+                continue
+            rows.append(row)
         return rows
 
     def find(self, session_id: str, dir_path: str | None) -> Path | None:
@@ -636,6 +667,8 @@ class CodexSource(SessionSource):
         last_ts = ""
         is_subagent = False
         nickname = ""
+        parent_thread_id = ""
+        thread_source = ""
         for obj in lines:
             obj_type = obj.get("type", "")
             ts = obj.get("timestamp", "")
@@ -651,6 +684,10 @@ class CodexSource(SessionSource):
                     cwd = payload.get("cwd", "")
                 if not version:
                     version = payload.get("cli_version", "")
+                if not parent_thread_id:
+                    parent_thread_id = payload.get("parent_thread_id", "") or ""
+                if not thread_source:
+                    thread_source = payload.get("thread_source", "") or ""
                 raw_source = payload.get("source", "")
                 # Subagent threads: source carries a "subagent" dict (older
                 # builds) or a "subagent_thread_spawn" string, and newer
@@ -663,6 +700,19 @@ class CodexSource(SessionSource):
                     is_subagent = True
                 if not source:
                     source = raw_source if isinstance(raw_source, str) else json.dumps(raw_source)
+                subagent_source = raw_source.get("subagent") if isinstance(raw_source, dict) else None
+                if isinstance(subagent_source, dict):
+                    spawn = subagent_source.get("thread_spawn")
+                    if isinstance(spawn, dict):
+                        if not parent_thread_id:
+                            parent_thread_id = spawn.get("parent_thread_id", "") or ""
+                        if not thread_source:
+                            thread_source = "subagent"
+                    elif "other" in subagent_source and not thread_source:
+                        thread_source = "guardian_review"
+                elif (isinstance(raw_source, str)
+                      and raw_source.startswith("subagent") and not thread_source):
+                    thread_source = "subagent"
                 if not nickname:
                     nickname = payload.get("agent_nickname", "") or payload.get("agent_role", "")
                 if not provider:
@@ -713,6 +763,8 @@ class CodexSource(SessionSource):
             source_label=source,
             is_subagent=is_subagent,
             nickname=nickname,
+            parent_session_id=parent_thread_id,
+            thread_source=thread_source,
         )
 
     def _prompts_from_lines(self, lines: list[dict]) -> list[Prompt]:

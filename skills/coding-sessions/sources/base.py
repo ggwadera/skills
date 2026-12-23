@@ -65,6 +65,7 @@ class SessionRow:
     duration_s: int = 0
     aborts: int = 0
     tasks: int = 0
+    rolled_agents: int = 0
 
 
 @dataclass
@@ -94,6 +95,8 @@ class SessionMeta:
     source_label: str = ""
     is_subagent: bool = False
     nickname: str = ""
+    parent_session_id: str = ""
+    thread_source: str = ""
 
 
 @dataclass

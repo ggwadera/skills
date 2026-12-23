@@ -34,6 +34,7 @@ Usage:
   python3 session_extract.py compact <session-id> --dir /Users/me/myproject
   python3 session_extract.py context <session-id> --source codex
   python3 session_extract.py list --all
+  python3 session_extract.py list --tree --stats --source codex --all
 """
 
 from __future__ import annotations
@@ -133,11 +134,13 @@ def format_list(args) -> int:
     failures: list[tuple[str, str]] = []
 
     names = list(SOURCES) if source == "auto" else [source]
+    tree = getattr(args, "tree", False)
     for name in names:
         adapter = get_source(name)
         try:
+            kwargs = {"tree": True} if tree and name == "codex" else {}
             rows.extend(adapter.list_sessions(
-                dir_path=dir_path, all_dirs=all_dirs, limit=scan_limit,
+                dir_path=dir_path, all_dirs=all_dirs, limit=scan_limit, **kwargs,
             ))
         except (OSError, sqlite3.Error) as exc:
             failures.append((name, str(exc)))
@@ -189,7 +192,10 @@ def format_list(args) -> int:
     print(header)
     print("-" * len(header))
     for r in rows:
-        title = _truncate(r.title, 33) if len(r.title) > 40 else r.title
+        title = r.title
+        if r.rolled_agents:
+            title = f"{title} (+{r.rolled_agents})"
+        title = _truncate(title, 33) if len(title) > 40 else title
         ts = parse_timestamp(r.last_ts)
         line = (f"{r.source:<10} {r.session_id:<42} {title:<40} {r.lines:>6} "
                 f"{r.user_prompts:>8} {r.tool_calls:>6} {r.compacts:>4} {ts:<23}")
@@ -204,6 +210,11 @@ def format_list(args) -> int:
         print(line)
 
     print(f"\nTotal: {len(rows)} session(s)")
+    if tree:
+        print("--tree: Codex rows marked (+N) include N direct subagent "
+              "child threads in Tok and Cost, matching Codex backend "
+              "thread estimates; the child rows are hidden and guardian "
+              "reviews are never rolled up.")
     if stats:
         print("Active = time the agent spent replying (idle gaps excluded). "
               "Cost is recorded for opencode and estimated (~) at API list "
@@ -582,6 +593,7 @@ def main() -> int:
     p_list.add_argument("--limit", type=int, default=50, help="Max sessions to list (default: 50)")
     p_list.add_argument("--grep", help="Only show sessions whose title or user prompts contain this text")
     p_list.add_argument("--stats", action="store_true", help="Add token, cost, quality-guard, and active-time columns")
+    p_list.add_argument("--tree", action="store_true", help="Codex: fold direct subagent children into parent rows' tokens and cost (list mode only)")
 
     # summary
     p_sum = sub.add_parser("summary", help="One-page summary of a session")

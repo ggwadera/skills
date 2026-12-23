@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Python 3.9 or newer and local session data from Claude Code, Codex, opencode, or the DeepSeek harness. Decoding zstd-compressed sessions (DeepSeek harness transcripts, Codex .jsonl.zst rollouts) requires Python 3.14+ (compression.zstd), the zstandard package, or the zstd CLI.
 metadata:
   author: ggwadera
-  version: "1.3.1"
+  version: "1.4.0"
 ---
 
 # Coding Sessions
@@ -141,6 +141,19 @@ is not what a ChatGPT plan consumes in credits.
 `Aborts` and `P/Task` (user prompts per completed task) are Codex-only
 quality guards computed from `task_complete` and `turn_aborted` events.
 
+**List Codex threads with subagent usage rolled into the parent row:**
+```bash
+python3 session_extract.py list --tree --stats --source codex --all
+```
+
+`--tree` folds each Codex thread's direct spawned subagent children into
+the parent row's `Tok` and `Cost` columns and marks it `(+N)`, matching
+how Codex's backend thread estimates aggregate; the child rows are
+hidden and guardian-review threads are never rolled up. Compare the
+result against Codex's `/status` estimate for a thread by pricing the
+same tree: list prices exceed the credits-derived backend figure by the
+model's plan factor.
+
 **Find sessions by text (case-insensitive; searches titles and user prompts):**
 ```bash
 python3 session_extract.py list --grep ABC-1234
@@ -188,6 +201,7 @@ python3 session_extract.py context <session-id> --source dsh
 | `--limit <n>`       | Max sessions to list (default: 50, list mode only)                      |
 | `--grep <text>`     | Only show sessions whose title or user prompts contain the text; scans all sessions (list mode only) |
 | `--stats`           | Add `Tok in`, `Tok out`, `Cost`, `Active`, `Aborts`, and `P/Task` columns (list mode only) |
+| `--tree`            | Codex: fold direct subagent children into parent rows' tokens and cost (list mode only) |
 | `--max-prompts <n>` | Show only the last N user prompts (summary mode only)                   |
 | `--since <iso>`     | Only show events at or after this timestamp (timeline mode only)        |
 | `--until <iso>`     | Only show events at or before this timestamp (timeline mode only)       |

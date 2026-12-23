@@ -92,6 +92,50 @@ class CliTestCase(TempDirTestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("~0.0000*", result.stdout)
 
+    def test_list_tree_rolls_subagent_children(self):
+        prices = {"version": 1, "usd_per_mtok": {
+            "gpt-5.2-codex": {"input": 1.25, "cached_input": 0.125,
+                              "output": 10.0}}}
+        self.env["CODEX_PRICE_TABLE"] = str(self.root / "codex-prices.json")
+        Path(self.env["CODEX_PRICE_TABLE"]).write_text(
+            json.dumps(prices), encoding="utf-8")
+        child_uuid = "66666666-7777-8888-9999-000000000000"
+        usage = {"input_tokens": 200_000, "cached_input_tokens": 0,
+                 "cache_write_input_tokens": 0, "output_tokens": 0}
+        write_jsonl(
+            self.codex_dir / "sessions" / "2026" / "11" / "12" /
+            f"rollout-2026-11-12T10-30-00-{child_uuid}.jsonl",
+            [
+                {"type": "session_meta", "timestamp": "2026-11-12T10:30:00.000Z",
+                 "payload": {"id": "s-child", "cwd": "/work/project",
+                             "parent_thread_id": self.codex_id,
+                             "thread_source": "subagent",
+                             "source": {"subagent": {"thread_spawn": {
+                                 "parent_thread_id": self.codex_id}}},
+                             "agent_nickname": "alpha"}},
+                {"type": "turn_context", "timestamp": "2026-11-12T10:30:01.000Z",
+                 "payload": {"model": "gpt-5.2-codex"}},
+                {"type": "token_usage_record", "timestamp": "2026-11-12T10:30:02.000Z",
+                 "payload": {"model": "gpt-5.2-codex", "usage": usage,
+                             "thread_token_usage": usage}},
+            ])
+        result = self.run_cli("list", "--tree", "--stats", "--source", "codex", "--all")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Fix flaky tests (+1)", result.stdout)
+        self.assertIn("~2.6000", result.stdout)
+        self.assertNotIn(child_uuid, result.stdout)
+        self.assertIn("--tree: Codex rows marked", result.stdout)
+
+        result = self.run_cli("list", "--stats", "--source", "codex", "--all")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(child_uuid, result.stdout)
+        self.assertIn("~2.3500", result.stdout)
+        self.assertNotIn("(+1)", result.stdout)
+
+        result = self.run_cli("list", "--tree", "--all")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Total: 3 session(s)", result.stdout)
+
     def test_summary_codex_estimated_cost_and_tasks(self):
         prices = {"version": 1, "usd_per_mtok": {
             "gpt-5.2-codex": {"input": 1.25, "cached_input": 0.125,

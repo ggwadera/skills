@@ -119,6 +119,9 @@ python3 session_extract.py list
 # List with token, cost, and active-time columns
 python3 session_extract.py list --stats --all --limit 20
 
+# List Codex threads with subagent usage rolled into the parent row
+python3 session_extract.py list --tree --stats --source codex --all
+
 # List sessions for one source and directory
 python3 session_extract.py list --source opencode --dir /Users/me/myproject
 python3 session_extract.py list --source claude --all
@@ -172,6 +175,10 @@ Environment overrides:
   with `*` and their cost is incomplete, never silently zero.
 - Codex `Aborts` and `P/Task` count `task_complete`/`turn_aborted` events;
   sessions from CLI versions that do not persist these events show a dash.
+- Codex `--tree` folds direct spawned subagent children into the parent
+  row's tokens and cost, matching how Codex backend thread estimates
+  aggregate; guardian-review threads are excluded and children without a
+  visible parent row stay separate.
 - Codex reverted sessions leave several rollout files that share a thread ID.
   The newest file is used; duplicates are collapsed by session ID.
 - Codex conversations can leave checkpoint rollout files that share one
