@@ -41,6 +41,7 @@ from .base import (
     SubagentInfo,
     TimelineEvent,
     ToolCall,
+    content_matches,
 )
 from .codex_prices import load_price_table, num, price_usage
 from .zstd_util import ZstdDecodeError, decompress_zstd
@@ -559,9 +560,13 @@ class CodexSource(SessionSource):
     name = "codex"
 
     def list_sessions(self, dir_path: str | None, all_dirs: bool,
-                      limit: int = 200, *, tree: bool = False) -> list[SessionRow]:
+                      limit: int = 200, *, tree: bool = False,
+                      needle: str | None = None,
+                      deep: bool = False) -> list[SessionRow]:
         index = _read_session_index()
-        groups: dict[str, list[tuple[SessionMeta, SessionRow]]] = {}
+        # (meta, row, matched) per segment; matched is per-segment, but a
+        # group (thread) is kept when any of its segments matched.
+        groups: dict[str, list[tuple[SessionMeta, SessionRow, bool]]] = {}
         for f in _all_session_files():
             try:
                 lines = _read_jsonl(f)
@@ -572,6 +577,23 @@ class CodexSource(SessionSource):
             meta = self._meta_from_lines(lines, f, index)
             if not all_dirs and dir_path and (meta.cwd or "") != dir_path:
                 continue
+            prompts = self._prompts_from_lines(lines)
+            tools = self._tool_calls_from_lines(lines)
+            texts = self._assistant_texts_from_lines(lines)
+            compacted = self._compacted_from_lines(lines)
+            matched = True
+            if needle:
+                matched = content_matches(
+                    needle, meta.title, prompts, deep=deep,
+                    assistant_texts=texts,
+                    tool_calls=tools,
+                    reasoning=self._reasoning_from_lines(lines) if deep else (),
+                    away_summaries=[
+                        AwaySummary(timestamp=item["timestamp"],
+                                    content=item["message"])
+                        for item in compacted if item["message"]
+                    ],
+                )
             thread_id = _thread_id_from_name(f) or meta.session_id or f.stem
             try:
                 size = f.stat().st_size
@@ -583,10 +605,10 @@ class CodexSource(SessionSource):
                 project=meta.cwd or "",
                 title=meta.title,
                 lines=meta.line_count,
-                user_prompts=len(self._prompts_from_lines(lines)),
-                tool_calls=len(self._tool_calls_from_lines(lines)),
-                assistant_texts=len(self._assistant_texts_from_lines(lines)),
-                compacts=len(self._compacted_from_lines(lines)),
+                user_prompts=len(prompts),
+                tool_calls=len(tools),
+                assistant_texts=len(texts),
+                compacts=len(compacted),
                 last_ts=meta.last_ts,
                 file_size=size,
                 cost=meta.cost,
@@ -602,16 +624,19 @@ class CodexSource(SessionSource):
                 key = f"{meta.session_id}|{meta.nickname or thread_id}"
             else:
                 key = meta.session_id or thread_id
-            groups.setdefault(key, []).append((meta, row))
+            groups.setdefault(key, []).append((meta, row, matched))
         pairs: list[tuple[SessionMeta, SessionRow]] = []
         for group in groups.values():
-            representative = max(group, key=lambda item: (item[1].lines, item[1].last_ts))
-            pairs.append(representative)
+            if needle and not any(item[2] for item in group):
+                continue
+            representative = max(
+                group, key=lambda item: (item[1].lines, item[1].last_ts))
+            pairs.append((representative[0], representative[1]))
             rep_title = representative[0].title
-            for meta, row in group:
+            for meta, row, matched in group:
                 if row is representative[1]:
                     continue
-                if meta.title and meta.title != rep_title:
+                if matched and meta.title and meta.title != rep_title:
                     pairs.append((meta, row))
         if tree:
             return self._rollup_children(pairs)

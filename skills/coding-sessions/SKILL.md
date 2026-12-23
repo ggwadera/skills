@@ -167,9 +167,8 @@ the agent created or fetched mid-session, which never appears in a prompt:
 ```bash
 python3 session_extract.py list --grep PCCV-17781 --deep
 ```
-Deep grep reads every session fully, so it is slower than the default
-title-and-prompt search; start without it and add `--deep` when the plain
-grep misses a session you know exists.
+Matching runs inside the listing scan that reads every transcript once, so
+plain and deep grep cost about the same as a full `list --all`.
 
 **One-page summary of a session (metadata, user prompts, files edited):**
 ```bash

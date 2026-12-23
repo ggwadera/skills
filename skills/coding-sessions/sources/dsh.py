@@ -51,6 +51,7 @@ from .base import (
     TimelineEvent,
     TodoEntry,
     ToolCall,
+    content_matches,
 )
 from .zstd_util import ZstdDecodeError, decompress_zstd
 
@@ -725,7 +726,8 @@ class DshSource(SessionSource):
     name = "dsh"
 
     def list_sessions(self, dir_path: str | None, all_dirs: bool,
-                      limit: int = 200) -> list[SessionRow]:
+                      limit: int = 200, *, needle: str | None = None,
+                      deep: bool = False) -> list[SessionRow]:
         rows: list[SessionRow] = []
         decode_error: OSError | None = None
         for session_dir, path in _session_dirs():
@@ -741,6 +743,15 @@ class DshSource(SessionSource):
             cwd = _header_cwd(header)
             if not all_dirs and dir_path and cwd != dir_path:
                 continue
+            if needle:
+                active = _current_events(events)
+                if not content_matches(
+                        needle, _title(active), _prompts(active), deep=deep,
+                        assistant_texts=_assistant_texts(active) if deep else (),
+                        tool_calls=_tool_calls(active) if deep else (),
+                        reasoning=_reasoning(active) if deep else (),
+                        away_summaries=_away_summaries(active) if deep else ()):
+                    continue
             rows.append(self._row(header, events, session_dir, path))
         if not rows and decode_error is not None:
             raise decode_error

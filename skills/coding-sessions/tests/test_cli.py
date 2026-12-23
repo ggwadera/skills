@@ -234,6 +234,42 @@ class CliTestCase(TempDirTestCase):
         self.assertIn(self.claude_id, result.stdout)
         self.assertIn("Total: 1 session(s)", result.stdout)
 
+    def test_list_grep_matches_older_segment(self):
+        # Two rollout segments of one thread (same session id): the needle
+        # lives only in the older segment. Group-level matching surfaces
+        # the thread; the representative row is still the newest segment.
+        seg_uuid = "cccccccc-dddd-eeee-ffff-000000000000"
+        seg_dir = self.codex_dir / "sessions" / "2026" / "11" / "14"
+        write_jsonl(seg_dir / f"rollout-2026-11-14T09-00-00-{seg_uuid}.jsonl", [
+            {"type": "session_meta", "timestamp": "2026-11-14T09:00:00.000Z",
+             "payload": {"id": "s-seg", "cwd": "/work/project",
+                         "cli_version": "0.45.0", "source": "vscode"}},
+            {"type": "event_msg", "timestamp": "2026-11-14T09:00:05.000Z",
+             "payload": {"type": "item_completed",
+                         "item": {"type": "UserMessage",
+                                  "content": [{"type": "input_text",
+                                               "text": "Fix legacy-token leak"}]}}},
+        ])
+        write_jsonl(seg_dir / f"rollout-2026-11-14T10-00-00-{seg_uuid}.jsonl", [
+            {"type": "session_meta", "timestamp": "2026-11-14T10:00:00.000Z",
+             "payload": {"id": "s-seg", "cwd": "/work/project",
+                         "cli_version": "0.45.0", "source": "vscode"}},
+            {"type": "event_msg", "timestamp": "2026-11-14T10:00:05.000Z",
+             "payload": {"type": "item_completed",
+                         "item": {"type": "UserMessage",
+                                  "content": [{"type": "input_text",
+                                               "text": "Continue the work"}]}}},
+            {"type": "event_msg", "timestamp": "2026-11-14T10:00:06.000Z",
+             "payload": {"type": "item_completed",
+                         "item": {"type": "UserMessage",
+                                  "content": [{"type": "input_text",
+                                               "text": "Also check the logs"}]}}},
+        ])
+        result = self.run_cli("list", "--grep", "legacy-token")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(seg_uuid, result.stdout)
+        self.assertIn("Total: 1 session(s)", result.stdout)
+
     def test_summary_unknown_session_exits_1(self):
         result = self.run_cli("summary", "missing-session")
         self.assertEqual(result.returncode, 1)

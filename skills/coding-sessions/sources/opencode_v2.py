@@ -141,7 +141,8 @@ class OpencodeV2Source(SessionSource):
         return result
 
     def list_sessions(self, dir_path: str | None, all_dirs: bool,
-                      limit: int = 200) -> list[SessionRow]:
+                      limit: int = 200, *, needle: str | None = None,
+                      deep: bool = False) -> list[SessionRow]:
         conn = connect()
         try:
             tool_count = (_TOOL_COUNT_WITH_PARTS
@@ -178,7 +179,7 @@ class OpencodeV2Source(SessionSource):
                     tokens_output=r["tokens_output"] or 0,
                     duration_s=(r["active_ms"] or 0) // 1000,
                 ))
-            return result
+            return self._filter_matches(result, dir_path, needle, deep)
         finally:
             conn.close()
 

@@ -52,7 +52,8 @@ class OpencodeSource(SessionSource):
         return [(schema, self._adapter(schema)) for schema in detect_schemas()]
 
     def list_sessions(self, dir_path: str | None, all_dirs: bool,
-                      limit: int = 200) -> list[SessionRow]:
+                      limit: int = 200, *, needle: str | None = None,
+                      deep: bool = False) -> list[SessionRow]:
         schemas = detect_schemas()
         if not schemas:
             db = db_path()
@@ -75,7 +76,9 @@ class OpencodeSource(SessionSource):
                 current = best.get(row.session_id)
                 if current is None or row.last_ts >= current.last_ts:
                     best[row.session_id] = row
-        return list(best.values())
+        # Matching runs after the merge so a migrated session is judged by
+        # its newest copy, exactly like a direct matches() lookup.
+        return self._filter_matches(list(best.values()), dir_path, needle, deep)
 
     def find(self, session_id: str, dir_path: str | None) -> OpencodeHandle | None:
         candidates: list[tuple[int, str]] = []

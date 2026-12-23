@@ -44,6 +44,7 @@ import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from typing import Any
 
 from sources import SOURCES, get_source, resolve_session
 from sources.base import EventKind
@@ -135,10 +136,21 @@ def format_list(args) -> int:
 
     names = list(SOURCES) if source == "auto" else [source]
     tree = getattr(args, "tree", False)
+    deep = getattr(args, "deep", False)
+    if needle:
+        needle = needle.lower()
     for name in names:
         adapter = get_source(name)
         try:
-            kwargs = {"tree": True} if tree and name == "codex" else {}
+            kwargs: dict[str, Any] = {}
+            if tree and name == "codex":
+                kwargs["tree"] = True
+            if needle:
+                # Adapters fold the match into their listing scan, so each
+                # transcript is read once instead of re-found and re-read
+                # per row afterwards.
+                kwargs["needle"] = needle
+                kwargs["deep"] = deep
             rows.extend(adapter.list_sessions(
                 dir_path=dir_path, all_dirs=all_dirs, limit=scan_limit, **kwargs,
             ))
@@ -147,19 +159,6 @@ def format_list(args) -> int:
 
     for name, message in failures:
         print(f"warning: {name} source unavailable: {message}", file=sys.stderr)
-
-    if needle:
-        deep = getattr(args, "deep", False)
-        needle = needle.lower()
-        filtered = []
-        for row in rows:
-            try:
-                if get_source(row.source).matches(
-                        row.session_id, dir_path, needle, deep=deep):
-                    filtered.append(row)
-            except (OSError, sqlite3.Error):
-                continue
-        rows = filtered
 
     if not rows:
         if needle:
@@ -594,7 +593,7 @@ def main() -> int:
     p_list.add_argument("--source", choices=["auto", "claude", "codex", "opencode", "dsh"], default="auto", help="Filter by source (default: auto)")
     p_list.add_argument("--limit", type=int, default=50, help="Max sessions to list (default: 50)")
     p_list.add_argument("--grep", help="Only show sessions whose title or user prompts contain this text (add --deep to also search assistant and tool content)")
-    p_list.add_argument("--deep", action="store_true", help="With --grep, also search assistant messages, tool calls/results, reasoning, and compaction summaries (slower: reads every session fully)")
+    p_list.add_argument("--deep", action="store_true", help="With --grep, also search assistant messages, tool calls/results, reasoning, and compaction summaries")
     p_list.add_argument("--stats", action="store_true", help="Add token, cost, quality-guard, and active-time columns")
     p_list.add_argument("--tree", action="store_true", help="Codex: fold direct subagent children into parent rows' tokens and cost (list mode only)")
 

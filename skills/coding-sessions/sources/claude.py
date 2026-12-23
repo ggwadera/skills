@@ -25,6 +25,7 @@ from .base import (
     SubagentInfo,
     TimelineEvent,
     ToolCall,
+    content_matches,
 )
 
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_DIR", Path.home() / ".claude"))
@@ -189,7 +190,8 @@ class ClaudeSource(SessionSource):
     name = "claude"
 
     def list_sessions(self, dir_path: str | None, all_dirs: bool,
-                      limit: int = 200) -> list[SessionRow]:
+                      limit: int = 200, *, needle: str | None = None,
+                      deep: bool = False) -> list[SessionRow]:
         if all_dirs:
             dirs = _all_project_dirs()
         elif dir_path:
@@ -210,15 +212,25 @@ class ClaudeSource(SessionSource):
                 if not lines:
                     continue
                 meta = self._meta_from_lines(lines, f)
+                prompts = self._prompts_from_lines(lines)
+                tools = self._tool_calls_from_lines(lines)
+                texts = self._assistant_texts_from_lines(lines)
+                if needle and not content_matches(
+                        needle, meta.title, prompts, deep=deep,
+                        assistant_texts=texts,
+                        tool_calls=tools,
+                        away_summaries=self._away_summaries_from_lines(lines)
+                        if deep else ()):
+                    continue
                 rows.append(SessionRow(
                     source="claude",
                     session_id=meta.session_id or f.stem,
                     project=meta.cwd or d.name,
                     title=meta.title,
                     lines=meta.line_count,
-                    user_prompts=len(self._prompts_from_lines(lines)),
-                    tool_calls=len(self._tool_calls_from_lines(lines)),
-                    assistant_texts=len(self._assistant_texts_from_lines(lines)),
+                    user_prompts=len(prompts),
+                    tool_calls=len(tools),
+                    assistant_texts=len(texts),
                     compacts=meta.compact_count,
                     last_ts=meta.last_ts,
                     file_size=f.stat().st_size,
@@ -368,8 +380,7 @@ class ClaudeSource(SessionSource):
                 ))
         return boundaries
 
-    def away_summaries(self, handle: Any) -> list[AwaySummary]:
-        lines = _read_jsonl_cached(handle)
+    def _away_summaries_from_lines(self, lines: list[dict]) -> list[AwaySummary]:
         summaries: list[AwaySummary] = []
         for obj in lines:
             if obj.get("type") == "system" and obj.get("subtype") == "away_summary":
@@ -378,6 +389,9 @@ class ClaudeSource(SessionSource):
                     content=obj.get("content", ""),
                 ))
         return summaries
+
+    def away_summaries(self, handle: Any) -> list[AwaySummary]:
+        return self._away_summaries_from_lines(_read_jsonl_cached(handle))
 
     def reasoning(self, handle: Any) -> list[ReasoningEntry]:
         return []

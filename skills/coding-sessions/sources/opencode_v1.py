@@ -87,7 +87,8 @@ class OpencodeV1Source(SessionSource):
     name = "opencode"
 
     def list_sessions(self, dir_path: str | None, all_dirs: bool,
-                      limit: int = 200) -> list[SessionRow]:
+                      limit: int = 200, *, needle: str | None = None,
+                      deep: bool = False) -> list[SessionRow]:
         conn = connect()
         try:
             stats = stat_columns_sql(conn, "session")
@@ -119,7 +120,7 @@ class OpencodeV1Source(SessionSource):
                     tokens_output=r["tokens_output"] or 0,
                     duration_s=(r["active_ms"] or 0) // 1000,
                 ))
-            return result
+            return self._filter_matches(result, dir_path, needle, deep)
         finally:
             conn.close()
 
