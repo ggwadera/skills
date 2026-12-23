@@ -62,6 +62,9 @@ tolerant line-by-line reader in `codex-rs/rollout/src/recorder.rs`.
 - Subagents are also read from `world_state`; both the legacy `- <id>:
   <nickname>` format and the current `<agent name="..."/>` format are
   supported.
+- Subagent rollouts can also exist as separate rollout files; these are
+  listed as their own sessions titled `subagent <nickname>`, inspectable
+  with `timeline` or `summary` like any other session.
 - Reverted sessions leave several rollout files that share a thread ID. The
   newest file is used and duplicate rows are collapsed by session ID.
 - Rollouts may be zstd-compressed as `rollout-...jsonl.zst`

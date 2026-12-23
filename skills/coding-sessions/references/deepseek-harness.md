@@ -8,6 +8,9 @@ transcripts (`~/.dsh/sessions/<projectKey>/<sessionId>/session.vN.jsonl[.zstd]`)
   newest generation in the directory is read, older generations are kept by
   the harness and ignored here (v0–v3 parse best-effort when they are the
   newest). `.lock` and `*.tmp` files are skipped.
+- Line 1 of a generation file is the session header; every following line
+  is a typed event envelope with `seq`, `time`, and `data` fields. The
+  current format generation is v4.
 - zstd decoding falls back through stdlib `compression.zstd` (Python 3.14+),
   the `zstandard` package, then the `zstd` CLI. Plain `.jsonl` files
   (`compression: none`) always work. A missing backend surfaces as a
@@ -34,9 +37,12 @@ transcripts (`~/.dsh/sessions/<projectKey>/<sessionId>/session.vN.jsonl[.zstd]`)
   compaction are aggregated into a single `prune` boundary. Summary text is
   surfaced as the away summary and used by `context`.
 - Todos come from the last `todo/write` (priority is not stored, so it is
-  blank). Subagents come from `subagent/catalog` entries plus a header scan
-  for child sessions (`parentSession` with `origin: "subagent"` or
+  blank). Subagents come from `subagent/catalog` entries — the parent's
+  catalog events give each child's name, mode, and label — plus a header
+  scan for child sessions (`parentSession` with `origin: "subagent"` or
   `delegationDepth > 0`); forked/resumed sessions that merely carry
-  `parentSession` are listed as regular sessions, not subagents.
+  `parentSession` are listed as regular sessions, not subagents. The
+  `summary` command lists subagent children; inspect one with `timeline` or
+  `summary` using the child session ID.
 - Seeded forks inherit earlier events, so the first event can predate the
   header's `createdAt`; the summary reports the earliest event time.

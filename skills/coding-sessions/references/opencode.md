@@ -6,6 +6,11 @@ Adapter: `sources/opencode.py` (V1: `sources/opencode_v1.py`, V2:
 - The `OPENCODE_DB` environment variable overrides the default database path
   (`~/.local/share/opencode/opencode.db`).
 - `--dir` filters by the session directory column (exact match).
+- V1 (opencode 1.x) tables: `session`, `message`, `part`, `todo`. V2
+  (opencode 2.x) tables: `session_v2`, `session_message`, and optionally
+  `session_part`. V2 assistant content is stored inline in
+  `session_message.data.content` by default, in `session_part` rows when
+  `experimental.part_rows` is enabled, or a mix of both.
 - V1 and V2 schemas are detected per database. A migrated database contains
   both; sessions that exist in both are de-duplicated by newest
   `time_updated`, and sessions that exist only in V2 are still listed.
@@ -21,4 +26,6 @@ Adapter: `sources/opencode.py` (V1: `sources/opencode_v1.py`, V2:
   split across both, or a mix.
 - `todo` rows exist only in V1. Migrated databases keep them, so todos appear
   for any session with V1 todo rows; V2-only sessions have none.
-- Subagent sessions are detected via the `parent_id` column in both schemas.
+- Subagent sessions are child rows in the session table, linked via the
+  `parent_id` column in both schemas. The `summary` command lists them;
+  inspect one with `timeline` or `summary` using the child session ID.
