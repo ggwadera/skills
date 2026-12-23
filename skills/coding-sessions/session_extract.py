@@ -149,11 +149,13 @@ def format_list(args) -> int:
         print(f"warning: {name} source unavailable: {message}", file=sys.stderr)
 
     if needle:
+        deep = getattr(args, "deep", False)
         needle = needle.lower()
         filtered = []
         for row in rows:
             try:
-                if get_source(row.source).matches(row.session_id, dir_path, needle):
+                if get_source(row.source).matches(
+                        row.session_id, dir_path, needle, deep=deep):
                     filtered.append(row)
             except (OSError, sqlite3.Error):
                 continue
@@ -591,7 +593,8 @@ def main() -> int:
     p_list.add_argument("--all", action="store_true", help="List sessions from all directories")
     p_list.add_argument("--source", choices=["auto", "claude", "codex", "opencode", "dsh"], default="auto", help="Filter by source (default: auto)")
     p_list.add_argument("--limit", type=int, default=50, help="Max sessions to list (default: 50)")
-    p_list.add_argument("--grep", help="Only show sessions whose title or user prompts contain this text")
+    p_list.add_argument("--grep", help="Only show sessions whose title or user prompts contain this text (add --deep to also search assistant and tool content)")
+    p_list.add_argument("--deep", action="store_true", help="With --grep, also search assistant messages, tool calls/results, reasoning, and compaction summaries (slower: reads every session fully)")
     p_list.add_argument("--stats", action="store_true", help="Add token, cost, quality-guard, and active-time columns")
     p_list.add_argument("--tree", action="store_true", help="Codex: fold direct subagent children into parent rows' tokens and cost (list mode only)")
 
@@ -624,6 +627,9 @@ def main() -> int:
     p_ctx.add_argument("--source", choices=["auto", "claude", "codex", "opencode", "dsh"], default="auto", help="Filter by source (default: auto)")
 
     args = parser.parse_args()
+
+    if getattr(args, "deep", False) and not getattr(args, "grep", None):
+        parser.error("--deep requires --grep")
 
     try:
         if args.mode == "list":

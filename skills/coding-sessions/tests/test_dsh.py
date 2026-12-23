@@ -232,6 +232,19 @@ class DshSourceTestCase(DshHomeTestCase):
         self.assertTrue(self.source.matches(DSH_SESSION_ID, None, "backoff"))
         self.assertFalse(self.source.matches(DSH_SESSION_ID, None, "no-such"))
 
+    def test_grep_deep_matches_agent_content(self):
+        # Tool results and reasoning are agent-generated: plain grep misses
+        # them, deep grep finds them.
+        self.assertFalse(self.source.matches(DSH_SESSION_ID, None, "3 passed"))
+        self.assertTrue(self.source.matches(DSH_SESSION_ID, None, "3 passed",
+                                            deep=True))
+        self.assertTrue(self.source.matches(DSH_SESSION_ID, None, "patched",
+                                            deep=True))
+        self.assertTrue(self.source.matches(DSH_SESSION_ID, None,
+                                            "checking logs", deep=True))
+        self.assertFalse(self.source.matches(DSH_SESSION_ID, None, "no-such",
+                                             deep=True))
+
     # -- timeline --------------------------------------------------------
 
     def test_timeline_kinds(self):

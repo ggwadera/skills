@@ -160,6 +160,17 @@ python3 session_extract.py list --grep ABC-1234
 python3 session_extract.py list --source codex --all --grep "merge conflict"
 ```
 
+Add `--deep` to also search assistant messages, tool call inputs and outputs,
+reasoning summaries, and compaction summaries. Use it when the text may have
+been introduced by the agent rather than the user — for example a ticket ID
+the agent created or fetched mid-session, which never appears in a prompt:
+```bash
+python3 session_extract.py list --grep PCCV-17781 --deep
+```
+Deep grep reads every session fully, so it is slower than the default
+title-and-prompt search; start without it and add `--deep` when the plain
+grep misses a session you know exists.
+
 **One-page summary of a session (metadata, user prompts, files edited):**
 ```bash
 python3 session_extract.py summary <session-id>
@@ -200,6 +211,7 @@ python3 session_extract.py context <session-id> --source dsh
 | `--all`             | List sessions from all directories (list mode only)                     |
 | `--limit <n>`       | Max sessions to list (default: 50, list mode only)                      |
 | `--grep <text>`     | Only show sessions whose title or user prompts contain the text; scans all sessions (list mode only) |
+| `--deep`            | With `--grep`, also search assistant messages, tool calls/results, reasoning, and compaction summaries (list mode only) |
 | `--stats`           | Add `Tok in`, `Tok out`, `Cost`, `Active`, `Aborts`, and `P/Task` columns (list mode only) |
 | `--tree`            | Codex: fold direct subagent children into parent rows' tokens and cost (list mode only) |
 | `--max-prompts <n>` | Show only the last N user prompts (summary mode only)                   |
@@ -250,7 +262,9 @@ Start with `list` to see what is available. Key columns:
 - **P/Task**: user prompts per completed Codex task (`--stats` only)
 
 Use `--grep` to find sessions by ticket ID, feature name, or any text that
-appeared in a user prompt.
+appeared in a user prompt. If the plain grep misses a session you know
+exists, retry with `--deep`, which also scans agent-generated content
+(assistant messages, tool traffic, reasoning).
 
 ### Step 2: Summarize
 

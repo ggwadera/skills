@@ -235,8 +235,16 @@ class SessionSource(ABC):
         """Return todo list for the session (opencode only)."""
         return []
 
-    def matches(self, session_id: str, dir_path: str | None, needle: str) -> bool:
-        """Return True when the session title or a user prompt contains needle."""
+    def matches(self, session_id: str, dir_path: str | None, needle: str,
+                *, deep: bool = False) -> bool:
+        """Return True when the session title or a user prompt contains needle.
+
+        With ``deep``, also search assistant text, tool call inputs and
+        outputs, reasoning summaries, and away summaries — where a needle
+        can appear when the agent, not the user, introduced it (for example
+        a ticket ID created mid-session, visible only in tool traffic).
+        Deep matching reads every session fully, so it stays opt-in.
+        """
         handle = self.find(session_id, dir_path)
         if handle is None:
             return False
@@ -244,4 +252,18 @@ class SessionSource(ABC):
         meta = self.metadata(handle, session_id)
         if needle in (meta.title or "").lower():
             return True
-        return any(needle in prompt.text.lower() for prompt in self.user_prompts(handle))
+        if any(needle in prompt.text.lower() for prompt in self.user_prompts(handle)):
+            return True
+        if not deep:
+            return False
+        if any(needle in text.text.lower() for text in self.assistant_texts(handle)):
+            return True
+        for call in self.tool_calls(handle):
+            if needle in call.input.lower() or needle in call.output.lower():
+                return True
+        if any(needle in entry.text.lower() for entry in self.reasoning(handle)):
+            return True
+        return any(
+            needle in summary.content.lower()
+            for summary in self.away_summaries(handle)
+        )

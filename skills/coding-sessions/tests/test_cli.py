@@ -176,6 +176,64 @@ class CliTestCase(TempDirTestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("No sessions matched 'no-such-text'.", result.stdout)
 
+    def test_list_deep_requires_grep(self):
+        result = self.run_cli("list", "--deep")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--deep requires --grep", result.stderr)
+
+    def test_list_grep_deep_matches_tool_traffic_only(self):
+        # The needle appears only in agent tool traffic — e.g. a ticket ID
+        # created by the agent mid-session, never typed by the user.
+        deep_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        write_jsonl(
+            self.codex_dir / "sessions" / "2026" / "11" / "13" /
+            f"rollout-2026-11-13T10-00-00-{deep_uuid}.jsonl",
+            [
+                {"type": "session_meta", "timestamp": "2026-11-13T10:00:00.000Z",
+                 "payload": {"id": "s-codex-deep", "cwd": "/work/project",
+                             "cli_version": "0.45.0", "source": "vscode"}},
+                {"type": "event_msg", "timestamp": "2026-11-13T10:00:05.000Z",
+                 "payload": {"type": "item_completed",
+                             "item": {"type": "UserMessage",
+                                      "content": [{"type": "input_text",
+                                                   "text": "Create a task under the epic"}]}}},
+                {"type": "response_item", "timestamp": "2026-11-13T10:00:10.000Z",
+                 "payload": {"type": "custom_tool_call", "name": "jira",
+                             "call_id": "c1", "status": "completed",
+                             "input": "jira comment PCCV-17781 ship it"}},
+                {"type": "response_item", "timestamp": "2026-11-13T10:00:11.000Z",
+                 "payload": {"type": "custom_tool_call_output", "call_id": "c1",
+                             "output": "Commented on PCCV-17781"}},
+            ])
+        result = self.run_cli("list", "--grep", "PCCV-17781")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("No sessions matched 'pccv-17781'.", result.stdout)
+
+        result = self.run_cli("list", "--grep", "PCCV-17781", "--deep")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(deep_uuid, result.stdout)
+        self.assertIn("Total: 1 session(s)", result.stdout)
+
+    def test_list_grep_deep_matches_assistant_text(self):
+        result = self.run_cli("list", "--grep", "Running the suite")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("No sessions matched 'running the suite'.", result.stdout)
+
+        result = self.run_cli("list", "--grep", "Running the suite", "--deep")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(self.opencode_id, result.stdout)
+        self.assertIn("Total: 1 session(s)", result.stdout)
+
+    def test_list_grep_deep_matches_claude_assistant_text(self):
+        result = self.run_cli("list", "--grep", "I will fix it")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("No sessions matched 'i will fix it'.", result.stdout)
+
+        result = self.run_cli("list", "--grep", "I will fix it", "--deep")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(self.claude_id, result.stdout)
+        self.assertIn("Total: 1 session(s)", result.stdout)
+
     def test_summary_unknown_session_exits_1(self):
         result = self.run_cli("summary", "missing-session")
         self.assertEqual(result.returncode, 1)
@@ -325,6 +383,20 @@ class CliDshTestCase(TempDirTestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn(self.dsh_id, result.stdout)
         self.assertIn("Total: 1 session(s)", result.stdout)
+
+    def test_list_grep_deep_matches_tool_result_and_reasoning(self):
+        result = self.run_cli("list", "--grep", "3 passed")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("No sessions matched '3 passed'.", result.stdout)
+
+        result = self.run_cli("list", "--grep", "3 passed", "--deep")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(self.dsh_id, result.stdout)
+        self.assertIn("Total: 1 session(s)", result.stdout)
+
+        result = self.run_cli("list", "--grep", "checking logs", "--deep")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(self.dsh_id, result.stdout)
 
     def test_list_no_sessions_message(self):
         self.env["DSH_HOME"] = str(self.root / "missing-dsh")
