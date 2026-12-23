@@ -24,7 +24,12 @@ session.
   the `CODEX_PRICE_TABLE` override). `Aborts` and `P/Task` (prompts per
   completed task) are Codex-only quality guards.
 - **Text search.** Find sessions by ticket ID, feature name, or any text from
-  a user prompt (`--grep` scans all sessions, not only the first page).
+  a user prompt (`--grep` scans all sessions, not only the first page). Add
+  `--deep` to also search agent-generated content: assistant messages, tool
+  call inputs and outputs, reasoning, and compaction summaries — for example a
+  ticket ID the agent created mid-session, which never appears in a prompt.
+  Matching runs inside the listing scan, so plain and deep grep cost about
+  the same as a full `list --all`.
 - **Summaries.** Metadata, model, timestamps, cost, tokens, user prompts,
   edited files, subagents, and reasoning summaries.
 - **Timelines.** Ordered user prompts, assistant text, tool calls, tool
@@ -129,6 +134,10 @@ python3 session_extract.py list --source dsh --all
 
 # Find sessions by ticket or prompt text
 python3 session_extract.py list --grep ABC-1234
+
+# Also search assistant messages, tool traffic, and reasoning,
+# e.g. a ticket ID the agent created mid-session
+python3 session_extract.py list --grep ABC-1234 --deep
 
 # Summarize a session
 python3 session_extract.py summary <session-id>
