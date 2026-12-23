@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -63,8 +64,46 @@ class CliTestCase(TempDirTestCase):
         self.assertIn("Tok in", result.stdout)
         self.assertIn("Tok out", result.stdout)
         self.assertIn("Active", result.stdout)
+        self.assertIn("Aborts", result.stdout)
+        self.assertIn("P/Task", result.stdout)
         self.assertIn("0.2500", result.stdout)
-        self.assertIn("Cost is available for opencode sessions only.", result.stdout)
+        self.assertIn("Cost is recorded for opencode and estimated", result.stdout)
+
+    def test_list_stats_codex_estimated_cost_and_quality_guards(self):
+        prices = {"version": 1, "usd_per_mtok": {
+            "gpt-5.2-codex": {"input": 1.25, "cached_input": 0.125,
+                              "output": 10.0}}}
+        self.env["CODEX_PRICE_TABLE"] = str(self.root / "codex-prices.json")
+        Path(self.env["CODEX_PRICE_TABLE"]).write_text(
+            json.dumps(prices), encoding="utf-8")
+        result = self.run_cli("list", "--stats", "--source", "codex", "--all")
+        self.assertEqual(result.returncode, 0)
+        # (200k * 1.25 + 800k * 0.125 + 200k * 10) / 1e6
+        self.assertIn("~2.3500", result.stdout)
+        self.assertIn("Aborts", result.stdout)
+        self.assertIn("P/Task", result.stdout)
+
+    def test_list_stats_unpriced_models_mark_partial(self):
+        self.env["CODEX_PRICE_TABLE"] = str(self.root / "empty-prices.json")
+        Path(self.env["CODEX_PRICE_TABLE"]).write_text(
+            json.dumps({"version": 1, "usd_per_mtok": {}}),
+            encoding="utf-8")
+        result = self.run_cli("list", "--stats", "--source", "codex", "--all")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("~0.0000*", result.stdout)
+
+    def test_summary_codex_estimated_cost_and_tasks(self):
+        prices = {"version": 1, "usd_per_mtok": {
+            "gpt-5.2-codex": {"input": 1.25, "cached_input": 0.125,
+                              "output": 10.0}}}
+        self.env["CODEX_PRICE_TABLE"] = str(self.root / "codex-prices.json")
+        Path(self.env["CODEX_PRICE_TABLE"]).write_text(
+            json.dumps(prices), encoding="utf-8")
+        result = self.run_cli("summary", self.codex_id, "--source", "codex")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Cost (est):", result.stdout)
+        self.assertIn("2.3500", result.stdout)
+        self.assertIn("Tasks:        1 completed, 1 aborted", result.stdout)
 
     def test_list_stats_absent_cost_prints_dash(self):
         result = self.run_cli("list", "--stats", "--source", "claude", "--all")
@@ -285,6 +324,18 @@ class CliDshTestCase(TempDirTestCase):
                       result.stdout)
         self.assertIn("Recap of earlier work", result.stdout)
         self.assertIn("previous DeepSeek harness session", result.stdout)
+
+
+class FmtCostTests(unittest.TestCase):
+    def test_markers(self):
+        from session_extract import _fmt_cost
+        self.assertEqual(_fmt_cost(0.0), "-")
+        self.assertEqual(_fmt_cost(0.25), "0.2500")
+        self.assertEqual(_fmt_cost(2.35, estimated=True), "~2.3500")
+        self.assertEqual(_fmt_cost(0.0, estimated=True, partial=True),
+                         "~0.0000*")
+        self.assertEqual(_fmt_cost(0.25, estimated=True, partial=True),
+                         "~0.2500*")
 
 
 if __name__ == "__main__":

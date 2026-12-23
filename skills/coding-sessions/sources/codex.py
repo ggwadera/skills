@@ -42,6 +42,7 @@ from .base import (
     TimelineEvent,
     ToolCall,
 )
+from .codex_prices import load_price_table, num, price_usage
 from .zstd_util import ZstdDecodeError, decompress_zstd
 
 CODEX_DIR = Path(os.environ.get("CODEX_DIR", Path.home() / ".codex"))
@@ -454,6 +455,106 @@ def _usage_from_lines(lines: list[dict]) -> tuple[int, int, int]:
     return tokens_input, tokens_output, active_ms
 
 
+_USAGE_FIELDS = (
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "output_tokens",
+)
+
+
+def _estimate_cost_from_lines(lines: list[dict]) -> tuple[float, bool, str]:
+    """Estimate session cost in USD from rollout token accounting.
+
+    Per-response ``token_usage_record`` usage is priced with the model that
+    produced it: the record's own ``model`` when present, otherwise the
+    nearest preceding ``turn_context`` model. The difference between the
+    newest ``thread_token_usage`` and the summed per-response usage is
+    carry-in from a resumed thread segment; it is priced with the first
+    record's model. Rollouts without usage records fall back to the newest
+    ``token_count`` total priced with the session model. Usage that cannot
+    be priced (missing model or no price entry) is never treated as free:
+    the session is flagged partial and the models are reported. Returns
+    (cost_usd, partial, unpriced_models_csv).
+    """
+    table = load_price_table()
+    session_model = ""
+    last_turn_model = ""
+    records: list[tuple[str, dict]] = []
+    final_thread: dict | None = None
+    token_count_total: dict | None = None
+    unpriced: set[str] = set()
+    unattributed = False
+    for obj in lines:
+        obj_type = obj.get("type", "")
+        payload = obj.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if obj_type == "turn_context":
+            turn_model = payload.get("model")
+            if isinstance(turn_model, str) and turn_model:
+                if not session_model:
+                    session_model = turn_model
+                last_turn_model = turn_model
+        elif obj_type == "token_usage_record":
+            usage = payload.get("usage")
+            if isinstance(usage, dict):
+                model = payload.get("model")
+                if not isinstance(model, str) or not model:
+                    model = last_turn_model
+                records.append((model, usage))
+            thread = payload.get("thread_token_usage")
+            if isinstance(thread, dict):
+                final_thread = thread
+        elif obj_type == "event_msg" and payload.get("type") == "token_count":
+            info = payload.get("info")
+            total = info.get("total_token_usage") if isinstance(info, dict) else None
+            if isinstance(total, dict):
+                token_count_total = total
+    if records:
+        cost = 0.0
+        for model, usage in records:
+            cost += price_usage(usage, model, table, unpriced)
+            if not model and any(num(usage.get(field)) for field in _USAGE_FIELDS):
+                unattributed = True
+        if final_thread:
+            sums = {field: 0.0 for field in _USAGE_FIELDS}
+            for _, usage in records:
+                for field in _USAGE_FIELDS:
+                    sums[field] += num(usage.get(field))
+            residual = {
+                field: num(final_thread.get(field)) - sums[field]
+                for field in _USAGE_FIELDS
+            }
+            if any(value > 0 for value in residual.values()):
+                cost += price_usage(residual, records[0][0], table, unpriced)
+        return cost, bool(unpriced) or unattributed, ",".join(sorted(unpriced))
+    if token_count_total:
+        if not session_model:
+            return 0.0, True, ""
+        cost = price_usage(token_count_total, session_model, table, unpriced)
+        return cost, bool(unpriced), ",".join(sorted(unpriced))
+    return 0.0, False, ""
+
+
+def _task_stats_from_lines(lines: list[dict]) -> tuple[int, int]:
+    """Return (completed tasks, aborted turns) from event_msg items."""
+    tasks = 0
+    aborts = 0
+    for obj in lines:
+        if obj.get("type") != "event_msg":
+            continue
+        payload = obj.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        ev_type = payload.get("type", "")
+        if ev_type == "task_complete":
+            tasks += 1
+        elif ev_type == "turn_aborted":
+            aborts += 1
+    return tasks, aborts
+
+
 class CodexSource(SessionSource):
     name = "codex"
 
@@ -488,9 +589,14 @@ class CodexSource(SessionSource):
                 compacts=len(self._compacted_from_lines(lines)),
                 last_ts=meta.last_ts,
                 file_size=size,
+                cost=meta.cost,
+                cost_estimated=meta.cost_estimated,
+                cost_partial=meta.cost_partial,
                 tokens_input=meta.tokens_input,
                 tokens_output=meta.tokens_output,
                 duration_s=meta.duration_s,
+                aborts=meta.aborts,
+                tasks=meta.tasks,
             )
             if meta.is_subagent:
                 key = f"{meta.session_id}|{meta.nickname or thread_id}"
@@ -580,6 +686,8 @@ class CodexSource(SessionSource):
         if not title and is_subagent:
             title = f"subagent {nickname}".strip()
         tokens_input, tokens_output, active_ms = _usage_from_lines(lines)
+        cost, cost_partial, unpriced_models = _estimate_cost_from_lines(lines)
+        tasks, aborts = _task_stats_from_lines(lines)
         return SessionMeta(
             source="codex",
             session_id=session_id or f.stem,
@@ -593,9 +701,15 @@ class CodexSource(SessionSource):
             last_ts=last_ts,
             compact_count=len(self._compacted_from_lines(lines)),
             file_size=f.stat().st_size if f.is_file() else 0,
+            cost=cost,
+            cost_estimated=True,
+            cost_partial=cost_partial,
+            unpriced_models=unpriced_models,
             tokens_input=tokens_input,
             tokens_output=tokens_output,
             duration_s=active_ms // 1000,
+            aborts=aborts,
+            tasks=tasks,
             source_label=source,
             is_subagent=is_subagent,
             nickname=nickname,

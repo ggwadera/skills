@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Python 3.9 or newer and local session data from Claude Code, Codex, opencode, or the DeepSeek harness. Decoding zstd-compressed sessions (DeepSeek harness transcripts, Codex .jsonl.zst rollouts) requires Python 3.14+ (compression.zstd), the zstandard package, or the zstd CLI.
 metadata:
   author: ggwadera
-  version: "1.2.0"
+  version: "1.3.1"
 ---
 
 # Coding Sessions
@@ -62,6 +62,7 @@ The script uses a plug-in interface: each source implements the
 
 - `sources/claude.py` — Claude Code JSONL adapter.
 - `sources/codex.py` — Codex rollout JSONL adapter.
+- `sources/codex_prices.py` — model price table for Codex cost estimates.
 - `sources/opencode.py` — union adapter that reads both opencode schemas.
 - `sources/opencode_v1.py` — opencode V1 table adapter.
 - `sources/opencode_v2.py` — opencode V2 table adapter.
@@ -117,12 +118,28 @@ python3 session_extract.py list --stats --all --limit 20
 python3 session_extract.py list --stats --source opencode --dir /Users/me/myproject
 ```
 
-`--stats` adds four columns: `Tok in` (all prompt tokens, including cache
-reads), `Tok out`, `Cost`, and `Active`. `Active` is the time the agent spent
-replying: per-turn model and tool time summed across turns, with idle gaps
-between user turns excluded. A dash means the value is not present in that
-source's store. Cost is reported for opencode sessions only; Codex, Claude
-Code, and the DeepSeek harness do not report it.
+`--stats` adds six columns: `Tok in` (all prompt tokens, including cache
+reads), `Tok out`, `Cost`, `Active`, `Aborts`, and `P/Task`. `Active` is the
+time the agent spent replying: per-turn model and tool time summed across
+turns, with idle gaps between user turns excluded. A dash means the value
+is not present in that source's store.
+
+Cost is recorded for opencode sessions. For Codex it is estimated (`~`
+prefix) at API list prices from the per-response `token_usage_record`
+token counts and the model price table in `references/model-prices.json`
+(override its path with the `CODEX_PRICE_TABLE` environment variable).
+Bundled rates come from the models.dev catalog — the same source opencode
+prices its sessions from — and slugs without a published price stay null.
+The table maps a model slug to USD per 1M tokens
+(`input`, `cached_input`, `output`, optional `cache_write`; `input` and
+`output` are required, an explicit 0 prices a model as free, and a null
+entry means deliberately unpriced). A `*` suffix marks sessions with
+usage on models that cannot be priced — never treat such a cost as
+complete. The estimate is what the session would cost at API prices; it
+is not what a ChatGPT plan consumes in credits.
+
+`Aborts` and `P/Task` (user prompts per completed task) are Codex-only
+quality guards computed from `task_complete` and `turn_aborted` events.
 
 **Find sessions by text (case-insensitive; searches titles and user prompts):**
 ```bash
@@ -170,7 +187,7 @@ python3 session_extract.py context <session-id> --source dsh
 | `--all`             | List sessions from all directories (list mode only)                     |
 | `--limit <n>`       | Max sessions to list (default: 50, list mode only)                      |
 | `--grep <text>`     | Only show sessions whose title or user prompts contain the text; scans all sessions (list mode only) |
-| `--stats`           | Add `Tok in`, `Tok out`, `Cost`, and `Active` columns (list mode only)  |
+| `--stats`           | Add `Tok in`, `Tok out`, `Cost`, `Active`, `Aborts`, and `P/Task` columns (list mode only) |
 | `--max-prompts <n>` | Show only the last N user prompts (summary mode only)                   |
 | `--since <iso>`     | Only show events at or after this timestamp (timeline mode only)        |
 | `--until <iso>`     | Only show events at or before this timestamp (timeline mode only)       |
@@ -213,8 +230,10 @@ Start with `list` to see what is available. Key columns:
 - **Tools**: number of tool calls made by the assistant
 - **Cmp**: number of compaction boundaries
 - **Tok in / Tok out**: prompt and completion tokens summed for the session (`--stats` only)
-- **Cost**: session cost; opencode only (`--stats` only)
+- **Cost**: recorded for opencode; estimated (`~`) at API list prices for Codex, `*` marks unpriced model usage (`--stats` only)
 - **Active**: agent reply time with idle gaps excluded (`--stats` only)
+- **Aborts**: aborted Codex turns (`--stats` only)
+- **P/Task**: user prompts per completed Codex task (`--stats` only)
 
 Use `--grep` to find sessions by ticket ID, feature name, or any text that
 appeared in a user prompt.
@@ -225,7 +244,7 @@ For a quick overview, use `summary <session-id>`. This shows:
 - Session metadata (title, model, timestamps, cost, tokens, agent)
 - All user prompts in order (truncated to 500 chars; use `--max-prompts` to tail)
 - Claude Code: compaction boundaries, away summaries, files edited
-- Codex: reasoning summaries, compaction summaries, subagents
+- Codex: reasoning summaries, compaction summaries, subagents, estimated cost, tasks and aborts
 - opencode: reasoning summaries, todos, subagent sessions, compaction summaries, cost/tokens
 - DeepSeek harness: reasoning summaries, todos, subagents, compaction summaries, tokens
 

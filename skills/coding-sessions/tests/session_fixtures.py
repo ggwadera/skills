@@ -162,6 +162,9 @@ def build_claude_fixture(claude_dir):
 
 def build_codex_fixture(codex_dir):
     codex_dir = Path(codex_dir)
+    usage = {"input_tokens": 1_000_000, "cached_input_tokens": 800_000,
+             "cache_write_input_tokens": 0, "output_tokens": 200_000,
+             "reasoning_output_tokens": 50, "total_tokens": 1_200_000}
     lines = [
         {"type": "session_meta", "timestamp": "2026-11-12T10:00:00.000Z",
          "payload": {"id": "s-codex-cli", "cwd": "/work/project",
@@ -175,6 +178,16 @@ def build_codex_fixture(codex_dir):
          "payload": {"type": "message", "role": "assistant",
                      "content": [{"type": "output_text",
                                   "text": "Running the tests."}]}},
+        {"type": "turn_context", "timestamp": "2026-11-12T10:00:12.000Z",
+         "payload": {"model": "gpt-5.2-codex", "cwd": "/work/project"}},
+        {"type": "token_usage_record", "timestamp": "2026-11-12T10:00:13.000Z",
+         "payload": {"model": "gpt-5.2-codex", "usage": usage,
+                     "turn_token_usage": usage,
+                     "thread_token_usage": usage}},
+        {"type": "event_msg", "timestamp": "2026-11-12T10:00:14.000Z",
+         "payload": {"type": "task_complete", "duration_ms": 4000}},
+        {"type": "event_msg", "timestamp": "2026-11-12T10:00:15.000Z",
+         "payload": {"type": "turn_aborted", "duration_ms": 1000}},
     ]
     name = f"rollout-2026-11-12T10-00-00-{CODEX_CLI_UUID}.jsonl"
     write_jsonl(codex_dir / "sessions" / "2026" / "11" / "12" / name, lines)

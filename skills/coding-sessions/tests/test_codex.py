@@ -25,6 +25,7 @@ ROLLBACK_UUID = "aaaa5555-bbbb-cccc-dddd-eeee55556666"
 THREAD_SOURCE_UUID = "aaaa6666-bbbb-cccc-dddd-eeee66667777"
 ZST_UUID = "aaaa7777-bbbb-cccc-dddd-eeee77778888"
 ZST_GARBAGE_UUID = "aaaa8888-bbbb-cccc-dddd-eeee88889999"
+COST_UUID = "aaaa9999-bbbb-cccc-dddd-eeee99990000"
 
 
 def main_lines():
@@ -583,6 +584,57 @@ class CodexSourceTestCase(TempDirTestCase):
         prompts = self.source.user_prompts(handle)
         self.assertEqual([p.text for p in prompts], ["compressed prompt"])
 
+    def test_metadata_estimated_cost_and_quality_guards(self):
+        prices = {"version": 1, "usd_per_mtok": {
+            "gpt-5.2-codex": {"input": 1.25, "cached_input": 0.125,
+                              "output": 10.0}}}
+        price_file = self.root / "prices.json"
+        price_file.write_text(json.dumps(prices), encoding="utf-8")
+        previous = os.environ.get("CODEX_PRICE_TABLE")
+        os.environ["CODEX_PRICE_TABLE"] = str(price_file)
+        from sources import codex_prices
+        codex_prices._TABLE_CACHE.clear()
+        self.addCleanup(codex_prices._TABLE_CACHE.clear)
+
+        def restore_prices():
+            if previous is None:
+                os.environ.pop("CODEX_PRICE_TABLE", None)
+            else:
+                os.environ["CODEX_PRICE_TABLE"] = previous
+        self.addCleanup(restore_prices)
+
+        self._write_rollout(COST_UUID, "2026-11-12T17-00-00", [
+            self._meta_line("s-cost", cwd="/work/cost"),
+            {"type": "turn_context", "timestamp": "2026-11-12T17:00:01.000Z",
+             "payload": {"model": "gpt-5.2-codex", "cwd": "/work/cost"}},
+            {"type": "token_usage_record",
+             "timestamp": "2026-11-12T17:00:02.000Z",
+             "payload": {"model": "gpt-5.2-codex",
+                         "usage": {"input_tokens": 1_000_000,
+                                   "cached_input_tokens": 800_000,
+                                   "output_tokens": 200_000},
+                         "thread_token_usage": {"input_tokens": 1_000_000,
+                                                "cached_input_tokens": 800_000,
+                                                "output_tokens": 200_000}}},
+            {"type": "event_msg", "timestamp": "2026-11-12T17:00:03.000Z",
+             "payload": {"type": "task_complete", "duration_ms": 4000}},
+            {"type": "event_msg", "timestamp": "2026-11-12T17:00:04.000Z",
+             "payload": {"type": "turn_aborted", "duration_ms": 1000}},
+        ])
+        handle = self.source.find(COST_UUID, None)
+        meta = self.source.metadata(handle, COST_UUID)
+        self.assertTrue(meta.cost_estimated)
+        self.assertFalse(meta.cost_partial)
+        self.assertAlmostEqual(meta.cost, 2.35)
+        self.assertEqual((meta.tasks, meta.aborts), (1, 1))
+        rows = self.source.list_sessions(None, True)
+        row = [r for r in rows if r.session_id == COST_UUID][0]
+        self.assertAlmostEqual(row.cost, 2.35)
+        self.assertTrue(row.cost_estimated)
+        self.assertFalse(row.cost_partial)
+        self.assertEqual(row.aborts, 1)
+        self.assertEqual(row.tasks, 1)
+
 
 class CodexUsageTests(unittest.TestCase):
     def test_usage_prefers_thread_record_and_sums_turn_durations(self):
@@ -612,6 +664,218 @@ class CodexUsageTests(unittest.TestCase):
         ]
         tokens_input, tokens_output, active_ms = _usage_from_lines(lines)
         self.assertEqual((tokens_input, tokens_output, active_ms), (10, 2, 0))
+
+    def test_task_stats_counts_complete_and_aborted(self):
+        from sources.codex import _task_stats_from_lines
+        lines = [
+            {"type": "event_msg", "payload": {"type": "task_complete",
+                                              "duration_ms": 4000}},
+            {"type": "event_msg", "payload": {"type": "task_started"}},
+            {"type": "event_msg", "payload": {"type": "turn_aborted",
+                                              "duration_ms": 1000}},
+            {"type": "response_item", "payload": {"type": "message"}},
+        ]
+        self.assertEqual(_task_stats_from_lines(lines), (1, 1))
+        self.assertEqual(_task_stats_from_lines([]), (0, 0))
+
+
+class TempPriceTableTestCase(TempDirTestCase):
+    """Points CODEX_PRICE_TABLE at a temp file built from self.PRICES."""
+
+    PRICES: dict = {"version": 1, "usd_per_mtok": {}}
+
+    def setUp(self):
+        super().setUp()
+        price_file = self.root / "model-prices.json"
+        price_file.write_text(json.dumps(self.PRICES), encoding="utf-8")
+        self._previous_prices = os.environ.get("CODEX_PRICE_TABLE")
+        os.environ["CODEX_PRICE_TABLE"] = str(price_file)
+        self.addCleanup(self._restore_prices)
+
+    @staticmethod
+    def _clear_price_cache():
+        from sources import codex_prices
+        codex_prices._TABLE_CACHE.clear()
+
+    def _restore_prices(self):
+        self._clear_price_cache()
+        if self._previous_prices is None:
+            os.environ.pop("CODEX_PRICE_TABLE", None)
+        else:
+            os.environ["CODEX_PRICE_TABLE"] = self._previous_prices
+
+
+class CodexPriceLookupTests(TempPriceTableTestCase):
+    PRICES = {
+        "version": 1,
+        "usd_per_mtok": {
+            "gpt": {"input": 0.5, "output": 5.0},
+            "gpt-test": {"input": 1.25, "cached_input": 0.125, "output": 10.0},
+            "gpt-test-free": {"input": 0, "output": 0},
+            "gpt-test-unpriced": None,
+        },
+    }
+
+    def test_lookup_exact_date_suffix_and_prefix(self):
+        from sources.codex_prices import lookup_price
+        self.assertEqual(lookup_price("gpt-test")["input"], 1.25)
+        self.assertEqual(lookup_price("gpt-test-2026-11-12")["input"], 1.25)
+        self.assertEqual(lookup_price("gpt-other")["input"], 0.5)
+        self.assertEqual(lookup_price("gpt-test-free")["input"], 0)
+        self.assertIsNone(lookup_price("gpt-test-unpriced"))
+        self.assertIsNone(lookup_price("claude-x"))
+        self.assertIsNone(lookup_price(""))
+
+    def test_price_usage_split_cache_write_and_free(self):
+        from sources.codex_prices import price_usage
+        usage = {"input_tokens": 1_000_000, "cached_input_tokens": 800_000,
+                 "cache_write_input_tokens": 100_000, "output_tokens": 200_000}
+        # (200k * 1.25 + 800k * 0.125 + 100k * 1.25 + 200k * 10) / 1e6
+        self.assertAlmostEqual(price_usage(usage, "gpt-test"),
+                               0.25 + 0.1 + 0.125 + 2.0)
+        self.assertEqual(price_usage(usage, "gpt-test-free"), 0.0)
+        unpriced = set()
+        self.assertEqual(price_usage(usage, "mystery", unpriced=unpriced), 0.0)
+        self.assertEqual(unpriced, {"mystery"})
+
+
+class CodexEstimateCostTests(TempPriceTableTestCase):
+    PRICES = {
+        "version": 1,
+        "usd_per_mtok": {
+            "gpt-a": {"input": 1.25, "cached_input": 0.125, "output": 10.0},
+            "gpt-b": {"input": 2.0, "output": 20.0},
+        },
+    }
+
+    @staticmethod
+    def _record(model, usage, thread):
+        return {"type": "token_usage_record",
+                "payload": {"model": model, "usage": usage,
+                            "thread_token_usage": thread}}
+
+    def test_prices_each_record_with_its_model(self):
+        from sources.codex import _estimate_cost_from_lines
+        lines = [
+            {"type": "turn_context", "payload": {"model": "gpt-a"}},
+            self._record("gpt-a",
+                         {"input_tokens": 1_000_000,
+                          "cached_input_tokens": 800_000,
+                          "output_tokens": 100_000},
+                         {"input_tokens": 1_000_000,
+                          "cached_input_tokens": 800_000,
+                          "output_tokens": 100_000}),
+            {"type": "turn_context", "payload": {"model": "gpt-b"}},
+            self._record("gpt-b",
+                         {"input_tokens": 500_000,
+                          "cached_input_tokens": 0,
+                          "output_tokens": 50_000},
+                         {"input_tokens": 1_500_000,
+                          "cached_input_tokens": 800_000,
+                          "output_tokens": 150_000}),
+        ]
+        cost, partial, unpriced = _estimate_cost_from_lines(lines)
+        # gpt-a: 200k*1.25 + 800k*0.125 + 100k*10 = 1.35
+        # gpt-b: 500k*2.0 + 50k*20 = 2.0
+        self.assertAlmostEqual(cost, 3.35)
+        self.assertFalse(partial)
+        self.assertEqual(unpriced, "")
+
+    def test_record_without_model_uses_turn_context_model(self):
+        from sources.codex import _estimate_cost_from_lines
+        lines = [
+            {"type": "turn_context", "payload": {"model": "gpt-a"}},
+            {"type": "token_usage_record",
+             "payload": {"usage": {"input_tokens": 200_000,
+                                   "cached_input_tokens": 0,
+                                   "output_tokens": 0},
+                         "thread_token_usage": {"input_tokens": 200_000,
+                                                "output_tokens": 0}}},
+        ]
+        cost, partial, unpriced = _estimate_cost_from_lines(lines)
+        self.assertAlmostEqual(cost, 0.25)
+        self.assertFalse(partial)
+        self.assertEqual(unpriced, "")
+
+    def test_residual_carry_in_priced_with_first_model(self):
+        from sources.codex import _estimate_cost_from_lines
+        lines = [
+            {"type": "turn_context", "payload": {"model": "gpt-a"}},
+            self._record("gpt-a",
+                         {"input_tokens": 100_000,
+                          "cached_input_tokens": 0,
+                          "output_tokens": 0},
+                         {"input_tokens": 300_000,
+                          "cached_input_tokens": 0,
+                          "output_tokens": 0}),
+        ]
+        cost, partial, unpriced = _estimate_cost_from_lines(lines)
+        # 100k at 1.25 plus a 200k carry-in at 1.25, per 1M
+        self.assertAlmostEqual(cost, 0.125 + 0.25)
+        self.assertFalse(partial)
+
+    def test_unknown_model_marks_partial_not_free(self):
+        from sources.codex import _estimate_cost_from_lines
+        lines = [
+            {"type": "turn_context", "payload": {"model": "gpt-a"}},
+            self._record("mystery",
+                         {"input_tokens": 1_000_000,
+                          "cached_input_tokens": 0,
+                          "output_tokens": 0},
+                         {"input_tokens": 1_000_000,
+                          "cached_input_tokens": 0,
+                          "output_tokens": 0}),
+        ]
+        cost, partial, unpriced = _estimate_cost_from_lines(lines)
+        self.assertEqual(cost, 0.0)
+        self.assertTrue(partial)
+        self.assertEqual(unpriced, "mystery")
+
+    def test_usage_without_model_marks_partial(self):
+        from sources.codex import _estimate_cost_from_lines
+        lines = [
+            {"type": "token_usage_record",
+             "payload": {"usage": {"input_tokens": 1_000,
+                                   "output_tokens": 10},
+                         "thread_token_usage": {"input_tokens": 1_000,
+                                                "output_tokens": 10}}},
+        ]
+        cost, partial, unpriced = _estimate_cost_from_lines(lines)
+        self.assertEqual(cost, 0.0)
+        self.assertTrue(partial)
+        self.assertEqual(unpriced, "")
+
+    def test_token_count_fallback_uses_session_model(self):
+        from sources.codex import _estimate_cost_from_lines
+        lines = [
+            {"type": "turn_context", "payload": {"model": "gpt-b"}},
+            {"type": "event_msg", "payload": {"type": "token_count",
+             "info": {"total_token_usage": {"input_tokens": 1_000_000,
+                                            "output_tokens": 100_000}}}},
+        ]
+        cost, partial, unpriced = _estimate_cost_from_lines(lines)
+        # 1M * 2.0 + 100k * 20, per 1M
+        self.assertAlmostEqual(cost, 4.0)
+        self.assertFalse(partial)
+        self.assertEqual(unpriced, "")
+
+    def test_token_count_without_model_is_partial(self):
+        from sources.codex import _estimate_cost_from_lines
+        lines = [
+            {"type": "event_msg", "payload": {"type": "token_count",
+             "info": {"total_token_usage": {"input_tokens": 1_000,
+                                            "output_tokens": 10}}}},
+        ]
+        cost, partial, unpriced = _estimate_cost_from_lines(lines)
+        self.assertEqual(cost, 0.0)
+        self.assertTrue(partial)
+        self.assertEqual(unpriced, "")
+
+    def test_no_usage_data_yields_zero(self):
+        from sources.codex import _estimate_cost_from_lines
+        self.assertEqual(_estimate_cost_from_lines([]), (0.0, False, ""))
+        lines = [{"type": "session_meta", "payload": {"id": "s"}}]
+        self.assertEqual(_estimate_cost_from_lines(lines), (0.0, False, ""))
 
 
 if __name__ == "__main__":

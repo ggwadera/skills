@@ -87,8 +87,19 @@ def _fmt_tokens(count: int) -> str:
     return f"{count:,}" if count else "-"
 
 
-def _fmt_cost(cost: float) -> str:
-    return f"{cost:.4f}" if cost else "-"
+def _fmt_cost(cost: float, estimated: bool = False, partial: bool = False) -> str:
+    if not cost and not partial:
+        return "-"
+    text = f"{cost:.4f}"
+    if estimated:
+        text = "~" + text
+    if partial:
+        text += "*"
+    return text
+
+
+def _fmt_ratio(numerator: int, denominator: int) -> str:
+    return f"{numerator / denominator:.1f}" if denominator else "-"
 
 
 def _fmt_duration(seconds: int) -> str:
@@ -173,7 +184,8 @@ def format_list(args) -> int:
     header = (f"{'Source':<10} {'Session ID':<42} {'Title':<40} {'Lines':>6} "
               f"{'Prompts':>8} {'Tools':>6} {'Cmp':>4} {'Last Active':<23}")
     if stats:
-        header += f" {'Tok in':>10} {'Tok out':>9} {'Cost':>9} {'Active':>8}"
+        header += (f" {'Tok in':>10} {'Tok out':>9} {'Cost':>10}"
+                   f" {'Active':>8} {'Aborts':>6} {'P/Task':>6}")
     print(header)
     print("-" * len(header))
     for r in rows:
@@ -182,15 +194,23 @@ def format_list(args) -> int:
         line = (f"{r.source:<10} {r.session_id:<42} {title:<40} {r.lines:>6} "
                 f"{r.user_prompts:>8} {r.tool_calls:>6} {r.compacts:>4} {ts:<23}")
         if stats:
+            aborts_text = str(r.aborts) if (r.tasks or r.aborts) else "-"
             line += (f" {_fmt_tokens(r.tokens_input):>10} "
                      f"{_fmt_tokens(r.tokens_output):>9} "
-                     f"{_fmt_cost(r.cost):>9} {_fmt_duration(r.duration_s):>8}")
+                     f"{_fmt_cost(r.cost, r.cost_estimated, r.cost_partial):>10} "
+                     f"{_fmt_duration(r.duration_s):>8} "
+                     f"{aborts_text:>6} "
+                     f"{_fmt_ratio(r.user_prompts, r.tasks):>6}")
         print(line)
 
     print(f"\nTotal: {len(rows)} session(s)")
     if stats:
         print("Active = time the agent spent replying (idle gaps excluded). "
-              "Cost is available for opencode sessions only.")
+              "Cost is recorded for opencode and estimated (~) at API list "
+              "prices for Codex; * marks usage on models missing from the "
+              "price table (references/model-prices.json, override with "
+              "CODEX_PRICE_TABLE). Aborts and P/Task (prompts per completed "
+              "task) are Codex-only quality guards.")
     return 0
 
 
@@ -224,12 +244,17 @@ def format_summary(args) -> int:
         print(f"  Git branch:   {meta.git_branch}")
     if meta.agent:
         print(f"  Agent:        {meta.agent}")
-    if meta.cost:
-        print(f"  Cost:         {meta.cost:.4f}")
+    if meta.cost or meta.cost_partial:
+        label = "Cost (est):" if meta.cost_estimated else "Cost:"
+        print(f"  {label:<14}{meta.cost:.4f}{'*' if meta.cost_partial else ''}")
+    if meta.cost_partial:
+        print(f"  Unpriced models: {meta.unpriced_models or '(unattributed usage)'}")
     if meta.tokens_input or meta.tokens_output:
         print(f"  Tokens:       {meta.tokens_input:,} in / {meta.tokens_output:,} out")
     if meta.duration_s:
         print(f"  Duration:     {meta.duration_s}s")
+    if meta.tasks or meta.aborts:
+        print(f"  Tasks:        {meta.tasks} completed, {meta.aborts} aborted")
     print(f"  Lines/parts:  {meta.line_count}")
     print(f"  First event:  {parse_timestamp(meta.first_ts)}")
     print(f"  Last event:   {parse_timestamp(meta.last_ts)}")
@@ -556,7 +581,7 @@ def main() -> int:
     p_list.add_argument("--source", choices=["auto", "claude", "codex", "opencode", "dsh"], default="auto", help="Filter by source (default: auto)")
     p_list.add_argument("--limit", type=int, default=50, help="Max sessions to list (default: 50)")
     p_list.add_argument("--grep", help="Only show sessions whose title or user prompts contain this text")
-    p_list.add_argument("--stats", action="store_true", help="Add token, cost, and active-time columns")
+    p_list.add_argument("--stats", action="store_true", help="Add token, cost, quality-guard, and active-time columns")
 
     # summary
     p_sum = sub.add_parser("summary", help="One-page summary of a session")

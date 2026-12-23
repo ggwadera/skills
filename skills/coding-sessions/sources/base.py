@@ -58,9 +58,13 @@ class SessionRow:
     last_ts: str
     file_size: int = 0
     cost: float = 0.0
+    cost_estimated: bool = False
+    cost_partial: bool = False
     tokens_input: int = 0
     tokens_output: int = 0
     duration_s: int = 0
+    aborts: int = 0
+    tasks: int = 0
 
 
 @dataclass
@@ -78,9 +82,14 @@ class SessionMeta:
     compact_count: int
     file_size: int
     cost: float = 0.0
+    cost_estimated: bool = False
+    cost_partial: bool = False
+    unpriced_models: str = ""
     tokens_input: int = 0
     tokens_output: int = 0
     duration_s: int = 0
+    aborts: int = 0
+    tasks: int = 0
     agent: str = ""
     source_label: str = ""
     is_subagent: bool = False

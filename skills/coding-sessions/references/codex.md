@@ -76,3 +76,63 @@ tolerant line-by-line reader in `codex-rs/rollout/src/recorder.rs`.
   Codex's `read_thread` tool, which resolves the same rollout files through
   `RolloutRecorder::load_rollout_items` (`codex-rs/thread-store/src/local/
   read_thread.rs`). Cloud threads bypass local rollouts entirely.
+
+## Estimated cost and quality guards
+
+Codex never persists a dollar cost (the figures in `/status` are fetched
+from the backend `thread-estimates` endpoint and discarded), so the
+`--stats` cost column is computed locally from the token accounting the
+rollout does persist:
+
+- Per-response `token_usage_record` payloads (`TokenUsageRecord` +
+  `TokenUsage` in `codex-rs/protocol/src/protocol.rs`) are priced
+  individually: `input_tokens` minus `cached_input_tokens` at the
+  `input` rate, cached tokens at `cached_input`, cache writes at
+  `cache_write`, and `output_tokens` at `output` (reasoning tokens are
+  inside `output_tokens`, so they are priced once).
+- Model attribution: the record's own `model` field when present
+  (older codex versions omit it), otherwise the nearest preceding
+  `turn_context` model.
+- Carry-in: when the newest `thread_token_usage` exceeds the summed
+  per-response usage, the difference is usage from an earlier rollout
+  segment of a resumed thread; it is priced with the first record's
+  model (an approximation when the earlier segment used another model).
+- Rollouts with no usage records (pre-`token_usage_record` CLI
+  versions) fall back to the newest `token_count` total priced with the
+  session model. Post-compaction `token_count` totals can themselves be
+  context-window estimates, so record-based pricing is preferred.
+- Usage that cannot be priced — no model attribution, or no usable
+  price entry — is flagged, never treated as free: the list column and
+  the summary show a `*` suffix and the summary lists the unpriced
+  models.
+
+The price table is `references/model-prices.json` (override with the
+`CODEX_PRICE_TABLE` environment variable). Entries map a model slug to
+USD per 1M tokens: `input` and `output` are required (an explicit 0
+prices a model as free), `cached_input` defaults to `input`, and
+`cache_write` defaults to `input`. A null entry means the slug is
+recognized but deliberately unpriced and blocks fallback matching;
+otherwise slugs are matched exactly, then after stripping a trailing
+`-YYYY-MM-DD` snapshot date, then by the longest table key they start
+with. Keep the table constant across an analysis window so trends
+isolate token behavior from price changes.
+
+The bundled rates come from the models.dev catalog (https://models.dev),
+the same catalog opencode prices its recorded costs from, so Codex
+estimates and opencode costs are comparable. models.dev also lists
+context-tier rates — higher prices when a request's total input exceeds
+the tier size (272k tokens for these models; opencode applies tiers only
+above `tiers[].tier.size`, the `context_over_200k` key is its legacy
+fallback). The estimate applies only base-tier rates, which is exact for
+Codex because auto-compaction keeps requests below the model context
+window; if a future model's window exceeds its tier boundary, large
+requests will be underpriced. `codex-auto-review` has no published API
+price (plan-internal) and stays null on purpose; set it to 0 explicitly
+only if you want its tokens counted as free. When a new slug appears in
+rollouts, look it up on models.dev and add it to the table.
+
+Quality guards come from the same rollouts: `Aborts` counts
+`event_msg/turn_aborted` items and `P/Task` divides user prompts by
+`task_complete` items. Both show a dash for sessions whose CLI version
+did not persist these events. Rising aborts or prompts-per-task next to
+falling cost indicates a quality regression, not an economics win.

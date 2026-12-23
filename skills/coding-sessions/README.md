@@ -15,11 +15,14 @@ session.
 - **One CLI, four sources.** Auto-detects which agent produced a session ID.
 - **Session discovery.** List sessions per directory or across all
   directories, with prompt and tool-call counts.
-- **Session stats.** `--stats` adds prompt and completion tokens, cost, and
-  active reply time. Active time sums per-turn model and tool work, so idle
-  gaps between user turns do not inflate it. Cost is reported for opencode
-  sessions only; Codex, Claude Code, and the DeepSeek harness do not report
-  it.
+- **Session stats.** `--stats` adds prompt and completion tokens, cost,
+  active reply time, and Codex quality guards. Active time sums per-turn
+  model and tool work, so idle gaps between user turns do not inflate it.
+  Cost is recorded for opencode sessions; for Codex it is estimated (`~`)
+  at API list prices from rollout token counts, with `*` marking usage on
+  models missing from the price table (`references/model-prices.json`, or
+  the `CODEX_PRICE_TABLE` override). `Aborts` and `P/Task` (prompts per
+  completed task) are Codex-only quality guards.
 - **Text search.** Find sessions by ticket ID, feature name, or any text from
   a user prompt (`--grep` scans all sessions, not only the first page).
 - **Summaries.** Metadata, model, timestamps, cost, tokens, user prompts,
@@ -155,11 +158,20 @@ Environment overrides:
 
 - `CLAUDE_DIR` — root of the Claude Code data directory.
 - `CODEX_DIR` — root of the Codex data directory.
+- `CODEX_PRICE_TABLE` — path to the Codex model price table used for
+  estimated cost (default: `references/model-prices.json` in the skill).
 - `OPENCODE_DB` — path to the opencode database file.
 - `DSH_HOME` — root of the DeepSeek harness home (default `~/.dsh`).
 
 ## Notes and limitations
 
+- Codex cost is an estimate: rollout token counts priced at API list rates.
+  It is not what a ChatGPT plan consumes in credits, and usage carried in
+  from a resumed rollout segment is priced with the first record's model.
+  Sessions with usage on models missing from the price table are marked
+  with `*` and their cost is incomplete, never silently zero.
+- Codex `Aborts` and `P/Task` count `task_complete`/`turn_aborted` events;
+  sessions from CLI versions that do not persist these events show a dash.
 - Codex reverted sessions leave several rollout files that share a thread ID.
   The newest file is used; duplicates are collapsed by session ID.
 - Codex conversations can leave checkpoint rollout files that share one
