@@ -45,8 +45,8 @@ and then summarises and inspects the sessions that needed the most
 iteration.
 
 `Active` in that listing is agent reply time with idle gaps excluded. `Cost`
-is available for opencode sessions only, because Codex and Claude Code do not
-persist it.
+is recorded for opencode sessions and `~`-estimated at API list prices for
+Codex; Claude Code does not persist it.
 
 ## License
 

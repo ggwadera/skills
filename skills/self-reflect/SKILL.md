@@ -5,22 +5,13 @@ license: MIT
 compatibility: Requires the coding-sessions skill installed as a sibling directory, because this skill runs ../coding-sessions/session_extract.py (Python 3.9 or newer, standard library only) relative to its own root. Claude Code reads ~/.claude/skills, so both skills must also be present there.
 metadata:
   author: ggwadera
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Self-Reflection
 
 Turn past session transcripts into concrete changes to instruction files,
 skills, and agent configuration.
-
-## When to use
-
-- The user asks to reflect on past sessions or review a session history
-- One-shot success rate is low: tasks take several corrections to finish
-- The user asks why a task took many tool calls or went off track
-- An instruction file needs evidence-based additions
-- A skill triggered late or gave incomplete guidance
-- The same workflow keeps repeating across sessions
 
 ## Prerequisites
 
@@ -59,8 +50,10 @@ store formats are large and version-dependent; the script handles them.
 | `Cmp` | Compaction boundaries. Compaction means the task generated more context than the session could hold |
 | `Tok in` | Prompt tokens including cache reads. Cross-check with `Cmp` before treating it as bloat |
 | `Tok out` | Completion tokens |
-| `Cost` | Session cost. opencode only; a dash means the source does not persist it |
+| `Cost` | Recorded for opencode; `~`-estimated at API list prices for Codex (`*` marks unpriced-model usage — never treat such a cost as complete). A dash means the source does not persist or derive it |
 | `Active` | Agent reply time. Idle gaps between user turns are excluded, so it measures work, not wall clock |
+| `Aborts` | Aborted Codex turns. Repeated aborts mean the user kept interrupting the agent — evidence of a guidance gap |
+| `P/Task` | User prompts per completed Codex task. 1 is the one-shot target this skill optimises for |
 
 Dashes are missing data, not zeros. Never sum a dash into a total and never
 treat a zero cost as a free session.
@@ -188,7 +181,9 @@ agent must restart; it is not necessarily the one running this analysis.
 
 ## Limitations
 
-- Cost exists only for opencode sessions. Do not estimate it from tokens.
+- Cost is recorded for opencode and `~`-estimated at API list prices for
+  Codex. Do not improvise token-derived cost estimates for sources that
+  show a dash.
 - Claude Code transcripts without `turn_duration` events report no active
   time, so older sessions show a dash.
 - Codex token totals can come from a context-window estimate after
